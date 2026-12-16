@@ -1387,7 +1387,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const sphere = Math.hypot(radius, bounds.maxHeight * 0.5);
     // The bounding sphere is generous for a flat city, so tighten it on wide
     // screens; portrait screens need the full sphere or the edges get cut.
-    const tightness = camera.aspect >= 1 ? 0.78 : 0.95;
+    const tightness = camera.aspect >= 1 ? 0.78 : 0.88;
     const distance = (sphere / Math.sin(fitFov / 2)) * tightness;
 
     // Look across the city towards downtown, so the skyline builds up into
@@ -1402,7 +1402,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         bounds.maxHeight * 0.12,
         THREE.MathUtils.lerp(center.z, downtown.z, 0.2)
       ),
-      radius: Math.min(distance, controls.maxDistance),
+      // Narrow portrait screens need to stand further back than the usual
+      // zoom-out limit allows, so lift the limit rather than crop the city.
+      radius: (controls.maxDistance = Math.max(controls.maxDistance, distance * 1.25), distance),
       polar: THREE.MathUtils.degToRad(54),
       azimuth,
     };

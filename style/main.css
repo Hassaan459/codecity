@@ -1117,6 +1117,10 @@ body.is-landing .loader {
     gap: 2px;
     overflow-x: auto;
     scrollbar-width: none;
+    /* Fade the cut-off end so it reads as "scroll for more", not a clipped word. */
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+    padding-right: 24px;
   }
 
   .legend__list li {
