@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>CodeCity: see any GitHub repository as a city</title>
+  <meta name="description" content="Type a GitHub repository and walk through it as a 3D city at night. Folders become districts, files become buildings, and taller buildings are bigger files." />
+  <meta name="theme-color" content="#0c1528" />
+  <meta property="og:title" content="CodeCity" />
+  <meta property="og:description" content="Any GitHub repository, rebuilt as a 3D city at night." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c1528'/%3E%3Crect x='6' y='14' width='5' height='12' fill='%234f8df5'/%3E%3Crect x='13' y='7' width='6' height='19' fill='%23e6c84f'/%3E%3Crect x='21' y='11' width='5' height='15' fill='%233fb39a'/%3E%3Crect x='15' y='10' width='2' height='2' fill='%23ffb547'/%3E%3C/svg%3E" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="style/main.css" />
+  <link rel="modulepreload" href="https://unpkg.com/three@0.160.0/build/three.module.js" crossorigin />
+</head>
+<body class="is-landing">
+  <div id="stage" aria-hidden="true"></div>
+
+  <!-- Landing: the wordmark sits over a live demo skyline like a city sign. -->
+  <main class="hero" id="hero">
+    <h1 class="hero__title">CodeCity</h1>
+    <p class="hero__lede">
+      Any GitHub repository, rebuilt as a city at night. Folders become districts,
+      files become buildings, and the bigger the file, the taller it stands.
+    </p>
+    <div class="hero__form-slot" id="hero-form-slot">
+      <form class="repo-form" id="repo-form" autocomplete="off" novalidate>
+        <label class="sr-only" for="repo-input">GitHub repository</label>
+        <svg class="repo-form__icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <input id="repo-input" name="repo" type="text" spellcheck="false" autocapitalize="off"
+               placeholder="owner/repo or a GitHub link" aria-describedby="form-error" />
+        <button id="generate-btn" class="repo-form__submit" type="submit">
+          <span class="repo-form__label">Build city</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+      </form>
+    </div>
+    <p class="form-error" id="form-error" role="alert"></p>
+    <div class="examples">
+      <span class="examples__lead">Try one</span>
+      <button type="button" class="chip" data-repo="mrdoob/three.js">mrdoob/three.js</button>
+      <button type="button" class="chip" data-repo="facebook/react">facebook/react</button>
+      <button type="button" class="chip" data-repo="pallets/flask">pallets/flask</button>
+      <button type="button" class="chip" data-repo="BurntSushi/ripgrep">BurntSushi/ripgrep</button>
+      <button type="button" class="chip" data-repo="sveltejs/svelte">sveltejs/svelte</button>
+    </div>
+    <p class="hero__note">Reads public repositories through the GitHub API. Nothing is stored.</p>
+  </main>
+
+  <!-- Explore mode chrome -->
+  <header class="topbar" id="topbar">
+    <a class="topbar__mark" href="./" id="home-link" aria-label="CodeCity home">CodeCity</a>
+    <div class="topbar__form-slot" id="topbar-form-slot"></div>
+  </header>
+
+  <aside class="panel repo-panel" id="repo-panel" aria-label="Repository">
+    <a class="repo-panel__name" id="repo-name" target="_blank" rel="noopener"></a>
+    <p class="repo-panel__desc" id="repo-desc"></p>
+    <dl class="figures">
+      <div><dt>Files</dt><dd id="stat-files"></dd></div>
+      <div><dt>Districts</dt><dd id="stat-districts"></dd></div>
+      <div><dt>Total size</dt><dd id="stat-size"></dd></div>
+      <div><dt>Stars</dt><dd id="stat-stars"></dd></div>
+    </dl>
+    <button type="button" class="tallest" id="tallest-btn">
+      <span class="tallest__lead">Tallest building</span>
+      <span class="tallest__name" id="tallest-name"></span>
+    </button>
+    <p class="repo-panel__warn" id="truncated-note" hidden>
+      This repository is very large, so GitHub sent only part of its file list. Some files are missing from the city.
+    </p>
+    <div class="find">
+      <label class="sr-only" for="find-input">Find a file</label>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8.5 15a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13ZM13.5 13.5 18 18"/></svg>
+      <input id="find-input" type="search" placeholder="Find a file" spellcheck="false" autocomplete="off" />
+      <span class="find__count" id="find-count" aria-live="polite"></span>
+    </div>
+  </aside>
+
+  <aside class="panel legend" id="legend" aria-label="Building colours">
+    <p class="legend__title">Colour shows file type</p>
+    <ul class="legend__list" id="legend-list"></ul>
+  </aside>
+
+  <section class="panel file-card" id="file-card" aria-live="polite" hidden>
+    <button type="button" class="icon-btn file-card__close" id="file-close" aria-label="Close file details">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+    <p class="file-card__lang" id="file-lang"><span class="swatch" id="file-swatch"></span><span id="file-lang-name"></span></p>
+    <h2 class="file-card__name" id="file-name"></h2>
+    <p class="file-card__path" id="file-path"></p>
+    <p class="file-card__size" id="file-size"></p>
+    <div class="file-card__actions">
+      <button type="button" class="btn btn--ghost" id="file-zoom">Fly to building</button>
+      <a class="btn" id="file-open" target="_blank" rel="noopener">Open on GitHub</a>
+    </div>
+  </section>
+
+  <nav class="view-tools" id="view-tools" aria-label="View controls">
+    <button type="button" class="icon-btn" id="btn-reset" data-tip="Show whole city" aria-label="Show whole city">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3 7V3h4M17 7V3h-4M3 13v4h4M17 13v4h-4"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-rotate" data-tip="Slowly orbit" aria-label="Slowly orbit" aria-pressed="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M16.5 10a6.5 6.5 0 1 1-2-4.7M16.5 3v3.5H13"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-labels" data-tip="District names" aria-label="District names" aria-pressed="true">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M3 4.5h10l4 5.5-4 5.5H3z"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="btn-shot" data-tip="Save as image" aria-label="Save as image">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M2.5 6.5h3l1.5-2h6l1.5 2h3v9h-15z"/><circle cx="10" cy="11" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+    </button>
+  </nav>
+
+  <p class="hint" id="hint"></p>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden>
+    <span class="tooltip__name" id="tooltip-name"></span>
+    <span class="tooltip__meta" id="tooltip-meta"></span>
+  </div>
+
+  <div class="loader" id="loader" role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="loader-text"></span>
+  </div>
+
+  <div class="toast" id="toast" role="alert" hidden>
+    <p id="toast-text"></p>
+    <button type="button" class="icon-btn" id="toast-close" aria-label="Dismiss">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </div>
+
+  <noscript><p class="fatal">CodeCity needs JavaScript to draw the city.</p></noscript>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,584 @@
+// src/main.js
+//
+// UI orchestration: landing vs explore mode, the repo form, panels, search,
+// legend filtering, the file card, shareable ?repo= URLs and error states.
+// All 3D work is delegated to the scene API from scene.js.
+
+import { fetchRepoData } from './github.js';
+import { computeLayout } from './layout.js';
+import { createCityScene } from './scene.js';
+import { createDemoTree } from './demo.js';
+import { formatBytes, formatNumber, parseRepoInput, LANGUAGES } from './utils.js';
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  stage: $('stage'),
+  form: $('repo-form'),
+  input: $('repo-input'),
+  submit: $('generate-btn'),
+  formError: $('form-error'),
+  heroSlot: $('hero-form-slot'),
+  topbarSlot: $('topbar-form-slot'),
+  homeLink: $('home-link'),
+  chips: [...document.querySelectorAll('.chip')],
+  repoName: $('repo-name'),
+  repoDesc: $('repo-desc'),
+  statFiles: $('stat-files'),
+  statDistricts: $('stat-districts'),
+  statSize: $('stat-size'),
+  statStars: $('stat-stars'),
+  tallestBtn: $('tallest-btn'),
+  tallestName: $('tallest-name'),
+  truncatedNote: $('truncated-note'),
+  findInput: $('find-input'),
+  findCount: $('find-count'),
+  legend: $('legend'),
+  legendList: $('legend-list'),
+  card: $('file-card'),
+  cardClose: $('file-close'),
+  cardSwatch: $('file-swatch'),
+  cardLang: $('file-lang-name'),
+  cardName: $('file-name'),
+  cardPath: $('file-path'),
+  cardSize: $('file-size'),
+  cardZoom: $('file-zoom'),
+  cardOpen: $('file-open'),
+  btnReset: $('btn-reset'),
+  btnRotate: $('btn-rotate'),
+  btnLabels: $('btn-labels'),
+  btnShot: $('btn-shot'),
+  hint: $('hint'),
+  tooltip: $('tooltip'),
+  tooltipName: $('tooltip-name'),
+  tooltipMeta: $('tooltip-meta'),
+  loader: $('loader'),
+  loaderText: $('loader-text'),
+  toast: $('toast'),
+  toastText: $('toast-text'),
+  toastClose: $('toast-close'),
+};
+
+const BASE_TITLE = document.title;
+
+const state = {
+  mode: 'landing',
+  current: null, // { data, layout }
+  requestId: 0,
+  abort: null,
+  labels: true,
+  pinnedLangs: new Set(),
+  query: '',
+  matches: [],
+  matchCursor: -1,
+  selected: null,
+  hintTimer: 0,
+};
+
+// --- Scene ------------------------------------------------------------------------
+
+let city = null;
+try {
+  city = createCityScene(els.stage, { onHover: handleHover, onSelect: handleSelect, onInteract: handleInteract });
+} catch (err) {
+  console.error('CodeCity: WebGL unavailable', err);
+  els.formError.textContent =
+    "This browser couldn't start 3D graphics (WebGL). Try a recent Chrome, Firefox, Edge or Safari, or turn on hardware acceleration.";
+  els.input.disabled = true;
+  els.submit.disabled = true;
+  els.chips.forEach((chip) => (chip.disabled = true));
+}
+
+const DEMO_SEED = 'codecity-demo';
+const demoLayout = computeLayout(createDemoTree(), { seed: DEMO_SEED });
+
+let demoShownBefore = false;
+function showDemoCity() {
+  if (!city) return;
+  city.setCity(demoLayout, { interactive: false, animate: true, seed: DEMO_SEED });
+  city.setLabelsVisible(false);
+  city.setAutoRotate(true);
+  // Jump into place on first load; glide back when returning from a repo.
+  city.frameCity(demoShownBefore);
+  demoShownBefore = true;
+}
+
+showDemoCity();
+
+// --- Mode switching -----------------------------------------------------------
+
+function setMode(mode) {
+  state.mode = mode;
+  document.body.classList.toggle('is-landing', mode === 'landing');
+  document.body.classList.toggle('is-exploring', mode === 'explore');
+  const slot = mode === 'landing' ? els.heroSlot : els.topbarSlot;
+  if (els.form.parentElement !== slot) slot.appendChild(els.form);
+}
+
+function showLanding() {
+  cancelRequest();
+  setMode('landing');
+  state.current = null;
+  closeCard();
+  hideTooltip();
+  hideToast();
+  clearFormError();
+  document.title = BASE_TITLE;
+  showDemoCity();
+}
+
+function enterExplore(data, layout) {
+  state.current = { data, layout };
+  state.pinnedLangs.clear();
+  state.query = '';
+  state.matches = [];
+  state.matchCursor = -1;
+  els.findInput.value = '';
+  els.findCount.textContent = '';
+  closeCard();
+  hideTooltip();
+  hideToast();
+  clearFormError();
+
+  setMode('explore');
+  els.input.value = data.fullName;
+  document.title = `${data.fullName} as a city | CodeCity`;
+
+  city.setCity(layout, { interactive: true, animate: true, seed: data.fullName });
+  city.setAutoRotate(false);
+  setPressed(els.btnRotate, false);
+  city.setLabelsVisible(state.labels);
+  city.frameCity(true);
+
+  renderRepoPanel(data, layout);
+  renderLegend(layout);
+  showHint();
+}
+
+// --- Generating -------------------------------------------------------------------
+
+function cancelRequest() {
+  state.requestId += 1;
+  state.abort?.abort();
+  state.abort = null;
+  setLoading(false);
+}
+
+async function generate(raw, { push = true } = {}) {
+  if (!city) return;
+  clearFormError();
+  hideToast();
+
+  const parsed = parseRepoInput(raw);
+  if (!parsed) {
+    showError(
+      raw.trim()
+        ? "That doesn't look like a repository. Use owner/name, like facebook/react, or paste its GitHub link."
+        : 'Enter a repository as owner/name, like facebook/react.'
+    );
+    els.input.focus();
+    return;
+  }
+
+  state.abort?.abort();
+  const abort = new AbortController();
+  state.abort = abort;
+  const id = ++state.requestId;
+  const { owner, repo } = parsed;
+
+  setLoading(true, `Fetching ${owner}/${repo} from GitHub`);
+
+  try {
+    const data = await fetchRepoData(owner, repo, { signal: abort.signal });
+    if (id !== state.requestId) return;
+
+    const fileCount = data.tree.reduce((n, e) => n + (e.type === 'blob' ? 1 : 0), 0);
+    setLoaderText(`Laying out ${formatNumber(fileCount)} files`);
+    await nextPaint();
+    if (id !== state.requestId) return;
+
+    const layout = computeLayout(data.tree, { seed: data.fullName });
+    if (!layout.buildings.length) {
+      throw new Error(`${data.fullName} has no files CodeCity can draw.`);
+    }
+
+    enterExplore(data, layout);
+    if (push) {
+      const url = `${location.pathname}?repo=${encodeURIComponent(data.fullName).replace('%2F', '/')}`;
+      history.pushState({ repo: data.fullName }, '', url);
+    }
+  } catch (err) {
+    if (err.name === 'AbortError' || id !== state.requestId) return;
+    console.error('CodeCity:', err);
+    showError(err.message || 'Something went wrong while building that city. Try again.');
+  } finally {
+    if (id === state.requestId) {
+      setLoading(false);
+      state.abort = null;
+    }
+  }
+}
+
+function nextPaint() {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+function setLoading(isLoading, text = '') {
+  els.form.classList.toggle('is-loading', isLoading);
+  els.submit.disabled = isLoading;
+  els.input.readOnly = isLoading;
+  els.chips.forEach((chip) => (chip.disabled = isLoading));
+  els.loader.hidden = !isLoading;
+  if (isLoading) setLoaderText(text);
+}
+
+function setLoaderText(text) {
+  els.loaderText.textContent = text;
+}
+
+// --- Errors -----------------------------------------------------------------------
+
+function showError(message) {
+  if (state.mode === 'landing') {
+    els.formError.textContent = message;
+    els.form.classList.add('has-error');
+  } else {
+    els.toastText.textContent = message;
+    els.toast.hidden = false;
+  }
+}
+
+function clearFormError() {
+  els.formError.textContent = '';
+  els.form.classList.remove('has-error');
+}
+
+function hideToast() {
+  els.toast.hidden = true;
+}
+
+// --- Repo panel ---------------------------------------------------------------------
+
+function renderRepoPanel(data, layout) {
+  els.repoName.textContent = data.fullName;
+  els.repoName.href = data.htmlUrl;
+  els.repoDesc.textContent = data.description;
+  els.statFiles.textContent = formatNumber(layout.buildings.length);
+  els.statDistricts.textContent = formatNumber(layout.districts.length);
+  els.statSize.textContent = formatBytes(layout.buildings.reduce((sum, b) => sum + b.size, 0));
+  els.statStars.textContent = compactNumber(data.stars);
+  els.truncatedNote.hidden = !data.truncated;
+
+  let tallest = 0;
+  layout.buildings.forEach((b, i) => {
+    if (b.size > layout.buildings[tallest].size) tallest = i;
+  });
+  els.tallestBtn.dataset.index = String(tallest);
+  els.tallestName.textContent = layout.buildings[tallest].path;
+  els.tallestBtn.title = layout.buildings[tallest].path;
+}
+
+function compactNumber(n) {
+  return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
+}
+
+// --- Legend & filtering -------------------------------------------------------------
+
+function renderLegend(layout) {
+  const counts = new Map();
+  for (const b of layout.buildings) counts.set(b.lang, (counts.get(b.lang) || 0) + 1);
+  const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+
+  els.legendList.replaceChildren(
+    ...entries.map(([lang, count]) => {
+      const info = LANGUAGES[lang] || LANGUAGES.other;
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'legend__item';
+      button.dataset.lang = lang;
+      button.setAttribute('aria-pressed', 'false');
+      button.title = `Show only ${info.label.toLowerCase()}`;
+
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      swatch.style.setProperty('--swatch', info.color);
+      const label = document.createElement('span');
+      label.className = 'legend__label';
+      label.textContent = info.label;
+      const num = document.createElement('span');
+      num.className = 'legend__count';
+      num.textContent = formatNumber(count);
+
+      button.append(swatch, label, num);
+      li.append(button);
+      return li;
+    })
+  );
+  els.legend.classList.remove('is-filtered');
+}
+
+els.legendList.addEventListener('click', (event) => {
+  const button = event.target.closest('.legend__item');
+  if (!button) return;
+  const lang = button.dataset.lang;
+  if (state.pinnedLangs.has(lang)) state.pinnedLangs.delete(lang);
+  else state.pinnedLangs.add(lang);
+  for (const item of els.legendList.querySelectorAll('.legend__item')) {
+    item.setAttribute('aria-pressed', String(state.pinnedLangs.has(item.dataset.lang)));
+  }
+  els.legend.classList.toggle('is-filtered', state.pinnedLangs.size > 0);
+  applyFilters();
+});
+
+// Hovering a legend row previews that file type without committing to it.
+els.legendList.addEventListener('pointerover', (event) => {
+  const button = event.target.closest('.legend__item');
+  if (!button || !state.current || state.pinnedLangs.size || state.query) return;
+  const set = new Set();
+  state.current.layout.buildings.forEach((b, i) => b.lang === button.dataset.lang && set.add(i));
+  city.setHighlight(set);
+});
+els.legendList.addEventListener('pointerleave', () => applyFilters());
+
+function applyFilters() {
+  if (!state.current) return;
+  const { buildings } = state.current.layout;
+  const q = state.query;
+  const langs = state.pinnedLangs;
+
+  if (!q && !langs.size) {
+    state.matches = [];
+    city.setHighlight(null);
+    els.findCount.textContent = '';
+    return;
+  }
+
+  const set = new Set();
+  const matches = [];
+  buildings.forEach((b, i) => {
+    if (langs.size && !langs.has(b.lang)) return;
+    if (q && !b.path.toLowerCase().includes(q)) return;
+    set.add(i);
+    matches.push(i);
+  });
+
+  // Best matches first: exact file-name hits, then shorter paths.
+  if (q) {
+    matches.sort((a, b) => {
+      const an = buildings[a].name.toLowerCase().includes(q) ? 0 : 1;
+      const bn = buildings[b].name.toLowerCase().includes(q) ? 0 : 1;
+      return an - bn || buildings[a].path.length - buildings[b].path.length;
+    });
+  }
+
+  state.matches = matches;
+  state.matchCursor = -1;
+  city.setHighlight(set);
+  els.findCount.textContent = q ? (matches.length ? formatNumber(matches.length) : 'None') : '';
+}
+
+let findTimer = 0;
+els.findInput.addEventListener('input', () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => {
+    state.query = els.findInput.value.trim().toLowerCase();
+    applyFilters();
+  }, 120);
+});
+
+els.findInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    clearTimeout(findTimer);
+    state.query = els.findInput.value.trim().toLowerCase();
+    if (!state.matches.length) applyFilters();
+    if (!state.matches.length) return;
+    // Enter steps through the matches, flying to each one.
+    state.matchCursor = (state.matchCursor + 1) % state.matches.length;
+    const i = state.matches[state.matchCursor];
+    city.select(i);
+    openCard(i);
+    city.focusBuilding(i);
+    els.findCount.textContent = `${state.matchCursor + 1} of ${formatNumber(state.matches.length)}`;
+  } else if (event.key === 'Escape') {
+    els.findInput.value = '';
+    state.query = '';
+    applyFilters();
+    els.findInput.blur();
+  }
+});
+
+// --- Hover tooltip --------------------------------------------------------------------
+
+function handleHover(index, x, y) {
+  if (index == null || !state.current) {
+    hideTooltip();
+    return;
+  }
+  const b = state.current.layout.buildings[index];
+  const folder = b.path.includes('/') ? b.path.slice(0, b.path.lastIndexOf('/')) : 'repository root';
+  els.tooltipName.textContent = b.name;
+  els.tooltipMeta.textContent = `${formatBytes(b.size)} in ${folder}`;
+  els.tooltip.hidden = false;
+
+  const w = els.tooltip.offsetWidth;
+  const h = els.tooltip.offsetHeight;
+  let left = x + 16;
+  let top = y + 18;
+  if (left + w > window.innerWidth - 8) left = x - w - 12;
+  if (top + h > window.innerHeight - 8) top = y - h - 12;
+  els.tooltip.style.transform = `translate(${Math.max(8, left)}px, ${Math.max(8, top)}px)`;
+}
+
+function hideTooltip() {
+  els.tooltip.hidden = true;
+}
+
+// --- File card --------------------------------------------------------------------------
+
+function handleSelect(index) {
+  if (index == null) closeCard({ deselect: false });
+  else openCard(index);
+}
+
+function openCard(index) {
+  if (!state.current) return;
+  const { data, layout } = state.current;
+  const b = layout.buildings[index];
+  const info = LANGUAGES[b.lang] || LANGUAGES.other;
+  state.selected = index;
+
+  els.cardSwatch.style.setProperty('--swatch', info.color);
+  els.cardLang.textContent = info.label;
+  els.cardName.textContent = b.name;
+  els.cardPath.textContent = b.path;
+  els.cardSize.textContent = b.size >= 1024 ? `${formatBytes(b.size)} (${formatNumber(b.size)} bytes)` : `${formatNumber(b.size)} bytes`;
+  const encodedPath = b.path.split('/').map(encodeURIComponent).join('/');
+  els.cardOpen.href = `${data.htmlUrl}/blob/${encodeURIComponent(data.branch)}/${encodedPath}`;
+
+  // Restart the entrance animation when switching between files.
+  els.card.hidden = true;
+  void els.card.offsetWidth;
+  els.card.hidden = false;
+  hideTooltip();
+}
+
+function closeCard({ deselect = true } = {}) {
+  state.selected = null;
+  els.card.hidden = true;
+  if (deselect) city?.select(null);
+}
+
+els.cardClose.addEventListener('click', () => closeCard());
+els.cardZoom.addEventListener('click', () => {
+  if (state.selected != null) city.focusBuilding(state.selected);
+});
+
+els.tallestBtn.addEventListener('click', () => {
+  const i = Number(els.tallestBtn.dataset.index);
+  if (Number.isNaN(i)) return;
+  city.select(i);
+  openCard(i);
+  city.focusBuilding(i);
+});
+
+// --- View tools ---------------------------------------------------------------------------
+
+function setPressed(button, value) {
+  button.setAttribute('aria-pressed', String(value));
+}
+
+els.btnReset.addEventListener('click', () => city.frameCity(true));
+
+els.btnRotate.addEventListener('click', () => {
+  const next = !city.isAutoRotating();
+  city.setAutoRotate(next);
+  setPressed(els.btnRotate, next);
+});
+
+els.btnLabels.addEventListener('click', () => {
+  state.labels = !state.labels;
+  city.setLabelsVisible(state.labels);
+  setPressed(els.btnLabels, state.labels);
+});
+
+els.btnShot.addEventListener('click', () => {
+  const url = city.screenshot();
+  const link = document.createElement('a');
+  const name = state.current ? state.current.data.fullName.replace('/', '-') : 'city';
+  link.download = `codecity-${name}.png`;
+  link.href = url;
+  link.click();
+});
+
+// --- Hint -----------------------------------------------------------------------------------
+
+function showHint() {
+  els.hint.textContent = 'Drag to orbit, right-drag to pan, scroll to zoom. Click a building to see its file.';
+  els.hint.classList.remove('is-gone');
+  clearTimeout(state.hintTimer);
+  state.hintTimer = setTimeout(() => els.hint.classList.add('is-gone'), 9000);
+}
+
+function handleInteract() {
+  if (state.mode !== 'explore') return;
+  clearTimeout(state.hintTimer);
+  state.hintTimer = setTimeout(() => els.hint.classList.add('is-gone'), 1500);
+}
+
+// --- Events ---------------------------------------------------------------------------------
+
+els.form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (els.form.classList.contains('is-loading')) return;
+  generate(els.input.value);
+});
+
+els.input.addEventListener('input', () => {
+  if (els.form.classList.contains('has-error')) clearFormError();
+});
+
+for (const chip of els.chips) {
+  chip.addEventListener('click', () => {
+    els.input.value = chip.dataset.repo;
+    generate(chip.dataset.repo);
+  });
+}
+
+els.homeLink.addEventListener('click', (event) => {
+  event.preventDefault();
+  history.pushState({}, '', location.pathname);
+  showLanding();
+});
+
+els.toastClose.addEventListener('click', hideToast);
+
+window.addEventListener('popstate', () => {
+  const repo = new URLSearchParams(location.search).get('repo');
+  if (repo) {
+    els.input.value = repo;
+    generate(repo, { push: false });
+  } else {
+    showLanding();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  const typing = event.target instanceof HTMLInputElement;
+  if (event.key === 'Escape' && !typing) {
+    if (!els.card.hidden) closeCard();
+    hideToast();
+  }
+  if (event.key === '/' && !typing && state.mode === 'explore') {
+    event.preventDefault();
+    els.findInput.focus();
+  }
+});
+
+// Open straight into a city when the URL names one (shareable links).
+const initialRepo = new URLSearchParams(location.search).get('repo');
+if (initialRepo && city) {
+  els.input.value = initialRepo;
+  generate(initialRepo, { push: false });
+}
