@@ -477,7 +477,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     interactive = isInteractive;
     renderer.domElement.style.cursor = '';
 
-    const { buildings, districts, cityBlocks = [], parks, pockets = [], streets, bounds, anchor } = layout;
+    const { buildings, districts, cityBlocks = [], parks, pockets = [], trees: seamTrees = [], streets, bounds, anchor } = layout;
     const rand = mulberry32(hashString(seed));
     const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
     const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
@@ -500,7 +500,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // One road network for the whole map: city streets (whose ends may be
     // extended to meet the street beyond) and the suburbs' roads.
     const roads = buildRoadGraph([
-      ...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.kind === 'arterial' ? 8 : 40 })),
+      ...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 40) })),
       ...outskirts.streets,
     ]);
     const signals = planSignals(roads, rand);
@@ -511,6 +511,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     buildPlots(cityBlocks);
     buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(pockets, rand, trees);
+    for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
     const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand);
     buildRiver(outskirts, lampPoints, rand, trees);
     const boats = buildBoats(outskirts, rand, lateGroup);
@@ -580,6 +581,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return out;
   }
   const boxMatrix = (x, y, z, w, h, d) => placeMatrix(x, y, z, w, h, d);
+  /**
+   * World [x, z] of the point (lx, lz) measured from the centre of a layout
+   * rect {x, y, width, depth, heading?} in its own (possibly turned) frame.
+   */
+  const fromRect = (r, lx, lz) => {
+    const a = r.heading || 0;
+    const c = Math.cos(a);
+    const sn = Math.sin(a);
+    return [r.x + r.width / 2 + lx * c + lz * sn, r.y + r.depth / 2 - lx * sn + lz * c];
+  };
 
   /**
    * Boxes {x, z, w, d, y0, y1} (x, z the min corner) merged into one mesh:
@@ -591,14 +602,20 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const pos = [];
     const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
     for (const r of rects) {
-      const x0 = r.x;
-      const x1 = r.x + r.w;
-      const z0 = r.z;
-      const z1 = r.z + r.d;
+      // Corners, turned about the centre when the box has a heading.
+      const cx = r.x + r.w / 2;
+      const cz = r.z + r.d / 2;
+      const c = Math.cos(r.heading || 0);
+      const sn = Math.sin(r.heading || 0);
+      const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => {
+        const lx = (u * r.w) / 2;
+        const lz = (v * r.d) / 2;
+        return [cx + lx * c + lz * sn, cz - lx * sn + lz * c];
+      });
+      const [p00, p10, p11, p01] = ring;
       // Top, wound to face up; then the sides, walking the perimeter so
       // every face points outwards.
-      quad([x0, r.y1, z0], [x0, r.y1, z1], [x1, r.y1, z1], [x1, r.y1, z0]);
-      const ring = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+      quad([p00[0], r.y1, p00[1]], [p01[0], r.y1, p01[1]], [p11[0], r.y1, p11[1]], [p10[0], r.y1, p10[1]]);
       ring.forEach((a, i) => {
         const b = ring[(i + 1) % 4];
         quad([a[0], r.y0, a[1]], [a[0], r.y1, a[1]], [b[0], r.y1, b[1]], [b[0], r.y0, b[1]]);
@@ -644,7 +661,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   /** Every city block: a raised pavement with a pale kerb, and the lot inside. */
   function buildPlots(cityBlocks) {
-    const around = (b, pad, y1) => ({ x: b.x - pad, z: b.y - pad, w: b.width + pad * 2, d: b.depth + pad * 2, y0: 0, y1 });
+    const around = (b, pad, y1) => ({ x: b.x - pad, z: b.y - pad, w: b.width + pad * 2, d: b.depth + pad * 2, y0: 0, y1, heading: b.heading });
     addSlabs(cityBlocks.map((b) => around(b, SIDEWALK, SLAB_HEIGHT * 0.8)), kerbMaterial);
     addSlabs(cityBlocks.map((b) => around(b, SIDEWALK - KERB_WIDTH, SLAB_HEIGHT)), sidewalkMaterial);
     addSlabs(cityBlocks.map((b) => around(b, 0.05, SLAB_HEIGHT + 0.02)), blockMaterial);
@@ -1012,15 +1029,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const lots = pockets.filter((p) => p.width > inset * 2 + 1.5 && p.depth > inset * 2 + 1.5);
     const top = (p) => SLAB_HEIGHT + INNER_SLAB_RISE * (p.level + 1) + 0.06;
     addSlabs(
-      lots.map((p) => ({ x: p.x + inset, z: p.y + inset, w: p.width - inset * 2, d: p.depth - inset * 2, y0: 0, y1: top(p) })),
+      lots.map((p) => ({ x: p.x + inset, z: p.y + inset, w: p.width - inset * 2, d: p.depth - inset * 2, y0: 0, y1: top(p), heading: p.heading })),
       parkMaterial
     );
     for (const p of lots) {
       const count = Math.min(220, Math.max(1, Math.round((p.width * p.depth) / 11)));
       const margin = inset + 0.9;
       for (let i = 0; i < count; i++) {
-        const x = p.x + margin + rand() * Math.max(0, p.width - margin * 2);
-        const z = p.y + margin + rand() * Math.max(0, p.depth - margin * 2);
+        const lx = (rand() - 0.5) * Math.max(0, p.width - margin * 2);
+        const lz = (rand() - 0.5) * Math.max(0, p.depth - margin * 2);
+        const [x, z] = fromRect(p, lx, lz);
         trees.add(x, top(p), z, 0.55 + rand() * 0.45, rand);
       }
     }
@@ -1599,12 +1617,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       buildingInst[i * 2 + 1] = tiers.length;
       ledgeOf[i * 2] = ledges.length;
       for (const [start, len, scale] of tiers) {
-        placeMatrix(cx, SLAB_HEIGHT + b.height * start, cz, b.width * scale, b.height * len, b.depth * scale, 0, tmpMatrix);
+        placeMatrix(cx, SLAB_HEIGHT + b.height * start, cz, b.width * scale, b.height * len, b.depth * scale, b.heading || 0, tmpMatrix);
         mesh.setMatrixAt(k, tmpMatrix);
         // A parapet rim at each roof line, a touch wider than the tier.
         if (b.height > 2.2) {
           const lip = Math.min(0.22, 0.04 * Math.min(b.width, b.depth) * scale + 0.06);
-          ledges.push(placeMatrix(cx, SLAB_HEIGHT + b.height * (start + len) - 0.06, cz, b.width * scale + lip, 0.32, b.depth * scale + lip));
+          ledges.push(placeMatrix(cx, SLAB_HEIGHT + b.height * (start + len) - 0.06, cz, b.width * scale + lip, 0.32, b.depth * scale + lip, b.heading || 0));
           ledgeColors.push(new THREE.Color(tmpColor).lerp(LEDGE_TINT, 0.75));
           ledgeOf[i * 2 + 1] += 1;
         }
@@ -1667,7 +1685,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         if (b.height > 24 && rw > 2.4 && rand() < 0.6) {
           // A stepped crown and spire on the very tallest.
           const h = Math.min(16, 4 + b.height * 0.22);
-          spires.push(boxMatrix(cx, roof, cz, rw * 0.9, h, rd * 0.9));
+          spires.push(placeMatrix(cx, roof, cz, rw * 0.9, h, rd * 0.9, b.heading || 0));
           beacons.push(boxMatrix(cx, roof + h, cz, 1, 1, 1));
         } else {
           const h = Math.min(9, 2 + b.height * 0.16);
@@ -1678,19 +1696,19 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       if (rw < 2 || rd < 2) return;
 
-      const place = (w, d) => [cx + (rand() - 0.5) * (rw - w - 0.5), cz + (rand() - 0.5) * (rd - d - 0.5)];
+      const place = (w, d) => fromRect(b, (rand() - 0.5) * (rw - w - 0.5), (rand() - 0.5) * (rd - d - 0.5));
       if (rand() < 0.3) {
         // Water towers on legs, like on old city roofs.
         const r = Math.min(rw, rd) * (0.2 + rand() * 0.1);
         const [x, z] = place(r, r);
-        tanks.push(boxMatrix(x, roof, z, r, r * 1.5, r));
+        tanks.push(placeMatrix(x, roof, z, r, r * 1.5, r, b.heading || 0));
       }
       const units = Math.floor(rand() * 3);
       for (let u = 0; u < units; u++) {
         const w = 0.45 + rand() * 0.45;
         const d = 0.4 + rand() * 0.4;
         const [x, z] = place(w, d);
-        boxes.push(boxMatrix(x, roof, z, w, 0.3 + rand() * 0.2, d));
+        boxes.push(placeMatrix(x, roof, z, w, 0.3 + rand() * 0.2, d, b.heading || 0));
       }
     });
 
@@ -1719,14 +1737,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const signC = [];
     for (const b of buildings) {
       if (!b.front || b.height > 30 || b.width < 2.2 || rand() > 0.45) continue;
-      const face = b.front < 0 ? b.y : b.y + b.depth;
-      const out = b.front; // +1 sticks out towards +z
-      const cx = b.x + b.width / 2;
+      // In the building's own frame: the face is at +-depth/2, +1 towards +z.
+      const out = b.front;
+      const face = (out * b.depth) / 2;
+      const heading = b.heading || 0;
       const w = b.width * (0.55 + rand() * 0.3);
-      awnings.push(placeMatrix(cx, SLAB_HEIGHT + 0.95, face + out * 0.36, w, 0.1, 0.72));
+      const [ax, az] = fromRect(b, 0, face + out * 0.36);
+      awnings.push(placeMatrix(ax, SLAB_HEIGHT + 0.95, az, w, 0.1, 0.72, heading));
       awningC.push(new THREE.Color(AWNING_COLORS[Math.floor(rand() * AWNING_COLORS.length)]));
       if (b.height > 2.4) {
-        signs.push(placeMatrix(cx + (rand() - 0.5) * (b.width - w) * 0.5, SLAB_HEIGHT + 1.2, face + out * 0.05, w * (0.45 + rand() * 0.35), 0.3, 0.08));
+        const [sx, sz] = fromRect(b, (rand() - 0.5) * (b.width - w) * 0.5, face + out * 0.05);
+        signs.push(placeMatrix(sx, SLAB_HEIGHT + 1.2, sz, w * (0.45 + rand() * 0.35), 0.3, 0.08, heading));
         signC.push(SIGN_COLORS[Math.floor(rand() * SIGN_COLORS.length)]);
       }
     }
@@ -1827,7 +1848,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const lap = 2 * (w + d);
       const n = Math.min(6, Math.floor(lap / 28 + rand() * 1.5));
       for (let i = 0; i < n && walkers.length < MAX_PEOPLE; i++) {
-        walkers.push({ x0: b.x + b.width / 2, z0: b.y + b.depth / 2, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
+        walkers.push({ block: b, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
       }
     }
     if (!walkers.length) return null;
@@ -1856,7 +1877,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         else if ((q -= d) < w) [x, z, ux, uz] = [w / 2 - q, d / 2, -1, 0];
         else [x, z, ux, uz] = [-w / 2, d / 2 - (q - w), 0, -1];
         const sgn = Math.sign(p.v);
-        tmpMatrix.makeRotationY(Math.atan2(-uz * sgn, ux * sgn)).setPosition(p.x0 + x, SLAB_HEIGHT, p.z0 + z);
+        const [wx, wz] = fromRect(p.block, x, z);
+        tmpMatrix.makeRotationY(Math.atan2(-uz * sgn, ux * sgn) + (p.block.heading || 0)).setPosition(wx, SLAB_HEIGHT, wz);
         bodies.setMatrixAt(i, tmpMatrix);
         heads.setMatrixAt(i, tmpMatrix);
       });
@@ -2132,7 +2154,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     const b = city.buildings[i];
     const pad = 0.12;
-    placeMatrix(b.x + b.width / 2, SLAB_HEIGHT, b.y + b.depth / 2, b.width + pad, b.height + pad * 0.5, b.depth + pad, 0, edges.matrix);
+    placeMatrix(b.x + b.width / 2, SLAB_HEIGHT, b.y + b.depth / 2, b.width + pad, b.height + pad * 0.5, b.depth + pad, b.heading || 0, edges.matrix);
     edges.matrixWorldNeedsUpdate = true;
     edges.visible = true;
   }

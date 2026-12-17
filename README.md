@@ -35,7 +35,7 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | File | What it does |
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
-| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks |
+| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; each district gets its own grid angle, like the quarters of a real city |
 | `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |
 | `src/roads.js` | Joins every street into one road network of junctions and road pieces |
 | `src/traffic.js` | Drives cars along that network: lanes, turns at junctions and traffic lights |
