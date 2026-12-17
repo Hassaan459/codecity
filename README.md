@@ -52,7 +52,8 @@ The GitHub API allows 60 requests an hour without signing in. Each city uses two
 Models by [Kenney](https://kenney.nl), all CC0 (public domain), each folder with its licence:
 
 - Cars: [Car Kit](https://kenney.nl/assets/car-kit), in `assets/cars`
-- Houses: [City Kit (Suburban)](https://kenney.nl/assets/city-kit-suburban), in `assets/houses`
 - Trees: [Nature Kit](https://kenney.nl/assets/nature-kit), in `assets/trees`
+
+Houses are modelled in code (`src/houses.js`) and dressed with CC0 photo textures from [Poly Haven](https://polyhaven.com), in `assets/houses`: [Red Brick 03](https://polyhaven.com/a/red_brick_03), [Weathered Plank Siding](https://polyhaven.com/a/weathered_plank_siding), [White Stucco 02](https://polyhaven.com/a/white_stucco_02) and [Roof Slates 02](https://polyhaven.com/a/roof_slates_02).
 
 Ground textures (asphalt, grass, concrete pavement) from [Poly Haven](https://polyhaven.com), CC0, in `assets/textures`.

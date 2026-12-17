@@ -1,12 +1,12 @@
 // src/assets.js
 //
-// Downloaded models, all CC0 by Kenney (licences in each assets/ folder):
+// Downloaded models, all CC0 by Kenney (licences in each assets/ folder).
+// Houses are modelled in src/houses.js instead.
 //   assets/cars    Car Kit 3.1
-//   assets/houses  City Kit (Suburban) 2.0
 //   assets/trees   Nature Kit 2.1
 //
 // Every model is merged into one geometry in the city's conventions (base at
-// y = 0, centred, vehicles facing +x, houses facing +z) and comes with a
+// y = 0, centred, vehicles facing +x) and comes with a
 // cheap stand-in of a few dozen triangles for drawing far away, so the city
 // can hold thousands of them and stay smooth.
 
@@ -20,7 +20,6 @@ export const CAR_MODEL_NAMES = [
   'sedan', 'sedan-sports', 'hatchback-sports', 'suv', 'suv-luxury', 'taxi',
   'van', 'police', 'ambulance', 'delivery', 'truck', 'garbage-truck',
 ];
-export const HOUSE_MODEL_NAMES = 'abcdefghijklmnopqrstu'.split('').map((c) => `building-type-${c}`);
 export const TREE_MODEL_NAMES = [
   'tree_default', 'tree_oak', 'tree_detailed', 'tree_fat', 'tree_plateau', 'tree_default_dark', 'tree_oak_dark', 'tree_simple',
   'tree_pineRoundA', 'tree_pineDefaultA', 'tree_pineTallA', 'tree_cone', 'tree_tall',
@@ -128,49 +127,6 @@ export async function loadCars(base) {
     };
   }
   return { models: out, material };
-}
-
-/**
- * Houses: [{ name, near, far, size: {x, y, z} }], facing +z, plus the shared
- * textured `material`. The far stand-in is walls plus a pitched roof, with
- * an `aRoof` attribute (1 on the roof) so one shader can colour both.
- */
-export async function loadHouses(base) {
-  const loaded = await Promise.all(HOUSE_MODEL_NAMES.map((n) => loadMerged(`${base}/${n}.glb`).then((m) => [n, m]).catch(() => null)));
-  const ok = loaded.filter(Boolean);
-  if (!ok.length) return null;
-  const material = ok[0][1].material.clone();
-  if (material.map) {
-    material.map.magFilter = THREE.NearestFilter;
-    material.map.colorSpace = THREE.SRGBColorSpace;
-  }
-  const houses = ok.map(([name, { geometry }]) => {
-    geometry.computeBoundingBox();
-    const b = geometry.boundingBox;
-    geometry.translate(-(b.max.x + b.min.x) / 2, -b.min.y, -(b.max.z + b.min.z) / 2);
-    const size = { x: b.max.x - b.min.x, y: b.max.y - b.min.y, z: b.max.z - b.min.z };
-    const wallH = size.y * 0.58;
-    const walls = boxPart(size.x * 0.9, wallH, size.z * 0.9, 0, 0, 0);
-    // A gable roof: two sloping quads and two end triangles.
-    const rh = size.y - wallH;
-    const hx = size.x * 0.48;
-    const hz = size.z * 0.5;
-    const y0 = wallH;
-    const roofPos = [
-      -hx, y0, hz, hx, y0, hz, hx, y0 + rh, 0, -hx, y0, hz, hx, y0 + rh, 0, -hx, y0 + rh, 0,
-      hx, y0, -hz, -hx, y0, -hz, -hx, y0 + rh, 0, hx, y0, -hz, -hx, y0 + rh, 0, hx, y0 + rh, 0,
-      hx, y0, hz, hx, y0, -hz, hx, y0 + rh, 0, -hx, y0, -hz, -hx, y0, hz, -hx, y0 + rh, 0,
-    ];
-    const roof = new THREE.BufferGeometry();
-    roof.setAttribute('position', new THREE.Float32BufferAttribute(roofPos, 3));
-    roof.computeVertexNormals();
-    roof.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((roofPos.length / 3) * 2), 2));
-    const mark = (g, v) => g.setAttribute('aRoof', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(v), 1));
-    mark(walls, 0);
-    mark(roof, 1);
-    return { name, near: geometry, far: mergeGeometries([walls, roof]), size };
-  });
-  return { houses, material };
 }
 
 /**

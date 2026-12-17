@@ -17,7 +17,8 @@ import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
 import { buildRoadGraph } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
-import { loadCars, loadHouses, loadTrees } from './assets.js';
+import { loadCars, loadTrees } from './assets.js';
+import { loadHouses } from './houses.js';
 import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections } from './realism.js';
 import {
   createVehicleModels,
@@ -84,6 +85,7 @@ const MAX_CARS = 1400;
 // Detailed models are drawn within this distance of the camera, cheap
 // stand-ins beyond it.
 const LOD_NEAR = 230;
+const HOUSE_NEAR = 150;
 // Who's on the road, and who's parked: [model name, weight].
 const TRAFFIC_MIX = [
   ['sedan', 20], ['hatchback-sports', 10], ['suv', 14], ['suv-luxury', 8], ['sedan-sports', 6], ['taxi', 9],
@@ -480,8 +482,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         Object.assign(assets, { cars: r.models, carMaterial: r.material });
       })
       .catch(() => {}),
-    loadHouses('assets/houses')
-      .then((r) => r && Object.assign(assets, { houses: r.houses, houseMaterial: createHouseMaterial(r.material) }))
+    loadHouses('assets/houses', renderer, nightEnv)
+      .then((r) => Object.assign(assets, { houses: r.houses, houseMaterial: r.material, houseFarMaterial: r.farMaterial }))
       .catch(() => {}),
     loadTrees('assets/trees')
       .then((r) => r && (assets.trees = r))
@@ -489,7 +491,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   ]);
   const farCarMaterials = {};
   const treeMaterial = createTreeMaterial();
-  const houseFarMaterial = createHouseFarMaterial();
   // Level-of-detail sets of the current city, re-sorted as the camera moves.
   let currentLods = [];
   let balconyDirty = false; // a balcony colour changed: re-sort the LOD sets now
@@ -1342,14 +1343,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       chimney: [], door: [], porch: [], frame: [], win: [], winC: [], garageDoor: [],
       drive: [], fence: [], fenceC: [], pool: [], deck: [],
     };
-    // Downloaded houses (City Kit Suburban), detailed near the camera.
+    // Modelled houses (src/houses.js), detailed near the camera.
     const houseModels = assets.houses;
     const houseLod = houseModels
       ? createLod(
           houseModels.map((m) => ({
             near: [{ geometry: m.near, material: assets.houseMaterial, shadow: true, receive: true }],
-            far: [{ geometry: m.far, material: houseFarMaterial, shadow: true }],
-          }))
+            far: [{ geometry: m.far, material: assets.houseFarMaterial, shadow: true }],
+          })),
+          // Window frames stand only a few cm proud of the walls: keep the
+          // detail close enough that depth precision never makes it flicker.
+          HOUSE_NEAR
         )
       : null;
     for (const h of houses) {
@@ -1361,11 +1365,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const [x, z] = at(lx, lz);
         list.push(placeMatrix(x, y, z, w, hh, d, h.heading + turn));
       };
-      const front = h.d / 2;
+      let front = h.d / 2;
       const backDepth = h.lotD - h.d - h.setback;
       const lotMid = (front + h.setback - (front + backDepth)) / 2;
       const g = h.garage;
       const bodyX = g ? -g * 1.5 : 0;
+      let gx = g * (h.w / 2);
+      let doorX = null;
 
       // One shade for every lawn: lots on a bend overlap a little, and two
       // different greens at the same height flicker against each other.
@@ -1374,18 +1380,26 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const wallColor = new THREE.Color(HOUSE_COLORS[Math.floor(h.tone * HOUSE_COLORS.length)]);
       const roofColor = new THREE.Color(ROOF_COLORS[Math.floor(h.roofTone * ROOF_COLORS.length)]);
 
-      // A downloaded house where there is one (apartment blocks stay
-      // built-in): the model whose shape best fits the plot, scaled to it.
+      // A modelled house where there is one (apartment blocks stay
+      // built-in): one matching the plot's storeys, roof and garage side,
+      // scaled to fit it.
       const modelled = houseLod && h.kind === 'house';
       if (modelled) {
+        const storeys = h.h > 3 ? 2 : 1;
+        const fits = houseModels.map((m, i) => [m, i]).filter(([m]) => m.spec.storeys === storeys && m.spec.roof === h.roof && m.spec.garage === g);
+        const pool = fits.length ? fits : houseModels.map((m, i) => [m, i]);
+        const [m, v] = pool[Math.floor(h.seed * pool.length)];
         const span = h.w + (g ? 3 : 0);
-        const aspect = span / h.d;
-        const ranked = houseModels.map((m, i) => [Math.abs(m.size.x / m.size.z - aspect), i]).sort((a, b) => a[0] - b[0]);
-        const v = ranked[Math.floor(h.seed * Math.min(6, ranked.length))][1];
-        const m = houseModels[v];
-        const sc = Math.min((span + 0.6) / m.size.x, (h.d + 1.4) / m.size.z) * (0.95 + rand() * 0.1);
+        const fitX = (span + 0.4) / m.size.x;
+        const fitZ = (h.d + 0.6) / m.size.z;
+        const sc = Math.min(fitX, fitZ) * (0.96 + rand() * 0.06);
+        // A little extra width (never depth) where the plot is wider.
+        const sx = sc * Math.min(1.12, Math.max(1, fitX / fitZ));
         const [x, z] = at(0, 0);
-        houseLod.add(v, placeMatrix(x, 0.1, z, sc, sc, sc, h.heading));
+        houseLod.add(v, placeMatrix(x, 0.1, z, sx, sc, sc, h.heading));
+        front = m.frontZ * sc;
+        gx = m.garageX * sx;
+        doorX = m.doorX * sx;
       }
 
       if (!modelled) {
@@ -1403,7 +1417,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
       // Garage, its door, and a driveway to the street (with a car, often).
       if (g) {
-        const gx = g * (h.w / 2);
         if (!modelled) {
           put(P.walls, gx, 0, front - 1.7, 3, 1.75, 3.4);
           P.wallC.push(wallColor);
@@ -1418,7 +1431,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         }
       }
       // Front door, step and porch light; path to the pavement.
-      const doorX = bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
+      doorX ??= bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
       put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.24, h.setback + 0.4);
       if (!modelled) {
       put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
@@ -3430,101 +3443,5 @@ function createTreeMaterial() {
       );
   };
   material.customProgramCacheKey = () => 'codecity-tree-v1';
-  return material;
-}
-
-// Shared by both house materials, so a house keeps its colours near and far.
-const HOUSE_GLSL = `
-  varying vec2 vHouseId;
-  varying vec3 vHouseWorld;
-  varying float vHouseLocalY;
-  float houseHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-  vec3 houseWall(float h) {
-    return h < 0.18 ? vec3(0.92, 0.89, 0.83) : h < 0.34 ? vec3(0.83, 0.74, 0.6) : h < 0.48 ? vec3(0.7, 0.78, 0.84)
-      : h < 0.62 ? vec3(0.86, 0.75, 0.66) : h < 0.76 ? vec3(0.74, 0.66, 0.56) : h < 0.88 ? vec3(0.8, 0.84, 0.74) : vec3(0.95, 0.95, 0.95);
-  }
-  vec3 houseRoof(float h) {
-    return h < 0.24 ? vec3(0.42, 0.16, 0.12) : h < 0.46 ? vec3(0.2, 0.22, 0.26) : h < 0.64 ? vec3(0.34, 0.25, 0.19)
-      : h < 0.8 ? vec3(0.17, 0.25, 0.34) : vec3(0.27, 0.3, 0.22);
-  }`;
-const HOUSE_VERTEX = `
-  #ifdef USE_INSTANCING
-    vHouseId = instanceMatrix[3].xz;
-    vHouseWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
-  #else
-    vHouseId = vec2(0.0);
-    vHouseWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
-  #endif
-  vHouseLocalY = transformed.y;`;
-
-/**
- * The suburban kit's houses all have white walls and green roofs: recolour
- * walls and roofs per house (from its position), and light some windows
- * (the kit's blue glass) warmly at night.
- */
-function createHouseMaterial(base) {
-  const material = base.clone();
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}`)
-      .replace('#include <project_vertex>', `#include <project_vertex>\n${HOUSE_VERTEX}`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}`)
-      .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        vec3 kit = diffuseColor.rgb;
-        float lum = dot(kit, vec3(0.3, 0.59, 0.11));
-        // Green up high is roof (green down low is a bush, left alone).
-        // The kit's texture is in columns: walls at u≈0.47, glass at u≈0.72;
-        // green (from the grey/green column) is roof when it is up high.
-        float roofMask = step(0.2, kit.g - max(kit.r, kit.b)) * step(0.35, vHouseLocalY);
-        float glassMask = step(0.66, vMapUv.x) * step(vMapUv.x, 0.78);
-        float wallMask = step(0.41, vMapUv.x) * step(vMapUv.x, 0.53);
-        diffuseColor.rgb = mix(diffuseColor.rgb, houseRoof(houseHash(vHouseId)) * (0.5 + lum * 0.8), roofMask);
-        diffuseColor.rgb = mix(diffuseColor.rgb, houseWall(houseHash(vHouseId + 3.7)) * min(1.0, lum * 1.1), wallMask);
-        // Lit windows: some houses are home, and in those, some rooms are lit.
-        vec2 room = floor(vHouseWorld.xz * 0.7) + floor(vHouseWorld.y * 0.6) * 7.0;
-        float homeLit = glassMask * step(0.3, houseHash(vHouseId + 9.1)) * step(0.42, houseHash(room + vHouseId));
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.35, glassMask);`
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vec3(1.0, 0.6, 0.28) * homeLit * 0.95;`
-      );
-  };
-  material.customProgramCacheKey = () => 'codecity-house-v1';
-  return material;
-}
-
-/** Far-away houses: walls and roof in the same colours, a few lit windows. */
-function createHouseFarMaterial() {
-  const material = new THREE.MeshStandardMaterial({ roughness: 0.9 });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nattribute float aRoof;\nvarying float vRoof;`)
-      .replace('#include <project_vertex>', `#include <project_vertex>\n${HOUSE_VERTEX}\nvRoof = aRoof;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nvarying float vRoof;`)
-      .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        diffuseColor.rgb = mix(houseWall(houseHash(vHouseId + 3.7)) * 0.85, houseRoof(houseHash(vHouseId)) * 0.8, vRoof);
-        float along = vHouseWorld.x + vHouseWorld.z;
-        float wx = fract(along * 0.55);
-        float wy = fract(vHouseWorld.y * 0.62);
-        float pane = step(0.3, wx) * step(wx, 0.7) * step(0.35, wy) * step(wy, 0.75) * (1.0 - vRoof) * step(0.5, vHouseWorld.y);
-        vec2 room = floor(vec2(along * 0.55, vHouseWorld.y * 0.62));
-        float farLit = pane * step(0.3, houseHash(vHouseId + 9.1)) * step(0.45, houseHash(room + vHouseId));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.1, 0.14), pane * (1.0 - farLit));`
-      )
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vec3(1.0, 0.7, 0.4) * farLit * 1.15;`
-      );
-  };
-  material.customProgramCacheKey = () => 'codecity-house-far-v1';
   return material;
 }

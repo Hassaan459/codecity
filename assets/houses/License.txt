@@ -1,28 +1,10 @@
-	
+House textures from Poly Haven (https://polyhaven.com), CC0 (public domain).
+Resized to 512 px.
 
-	City Kit Suburban (2.0)
+  brick_*   Red Brick 03            https://polyhaven.com/a/red_brick_03
+  siding_*  Weathered Plank Siding  https://polyhaven.com/a/weathered_plank_siding
+  stucco_*  White Stucco 02         https://polyhaven.com/a/white_stucco_02
+  roof_*    Roof Slates 02          https://polyhaven.com/a/roof_slates_02
 
-	Created/distributed by Kenney (www.kenney.nl)
-	Creation date: 23-04-2025 20:22
-	
-			------------------------------
-
-	License: (Creative Commons Zero, CC0)
-	http://creativecommons.org/publicdomain/zero/1.0/
-
-	You can use this content for personal, educational, and commercial purposes.
-
-	Support by crediting 'Kenney' or 'www.kenney.nl' (this is not a requirement)
-
-			------------------------------
-
-	• Website : www.kenney.nl
-	• Donate  : www.kenney.nl/donate
-
-	• Patreon : patreon.com/kenney
-	
-	Follow on social media for updates:
-
-	• Twitter:	 twitter.com/KenneyNL
-	• BlueSky:	 kenney.bsky.social
-	• Instagram: instagram.com/kenney_nl
+License: Creative Commons Zero, CC0
+http://creativecommons.org/publicdomain/zero/1.0/
