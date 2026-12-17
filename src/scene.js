@@ -19,6 +19,8 @@ import { buildRoadGraph } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
 import {
   createVehicleModels,
+  loadCarModels,
+  createCloudGeometry,
   createPersonModel,
   createBoatModel,
   createSignalModel,
@@ -63,6 +65,14 @@ const FLIGHT_DURATION = 1.6;
 const LABEL_LIMIT = 48;
 const COLLISION_CELL = 12;
 const MAX_CARS = 460;
+// Who's on the road, and who's parked: [model name, weight].
+const TRAFFIC_MIX = [
+  ['sedan', 20], ['hatchback-sports', 10], ['suv', 14], ['suv-luxury', 8], ['sedan-sports', 6], ['taxi', 9],
+  ['van', 9], ['delivery', 6], ['truck', 5], ['police', 3], ['ambulance', 2], ['garbage-truck', 2], ['bus', 6],
+];
+const PARKED_MIX = [
+  ['sedan', 26], ['hatchback-sports', 16], ['suv', 18], ['suv-luxury', 12], ['sedan-sports', 8], ['van', 10], ['taxi', 3], ['delivery', 3],
+];
 const MAX_PEOPLE = 900;
 const SIDEWALK = 1.25; // pavement round each city block, kerb included
 const MAX_TREES = 4000;
@@ -331,12 +341,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     depthWrite: false,
     fog: false,
   });
-  const cloudMaterial = new THREE.MeshBasicMaterial({
-    map: createCloudTexture(),
-    color: '#5d6d92',
-    transparent: true,
-    opacity: 0.22,
-    depthWrite: false,
+  // Puffy 3D clouds: vertex-shaded (dark base, moonlit tops), with a faint
+  // glow of their own so they read against the night sky.
+  const cloudMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 1,
+    metalness: 0,
+    emissive: '#10162a',
+    flatShading: false,
   });
   const heliMaterial = new THREE.MeshStandardMaterial({ color: '#2a2f3a', roughness: 0.5, metalness: 0.5 });
   const searchlightMaterial = new THREE.ShaderMaterial({
@@ -398,7 +410,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const boatMaterial = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 });
   const vehicles = createVehicleModels();
   const people = createPersonModel();
+  // Detailed cars (Kenney Car Kit, CC0) load in the background; until they
+  // arrive, or if they can't, the simple built-in vehicles stand in.
+  const detailedCars = {};
+  const carsReady = loadCarModels('assets/cars')
+    .then((models) => Object.assign(detailedCars, models))
+    .catch(() => {});
   const tyreMaterial = new THREE.MeshStandardMaterial({ color: '#16171b', roughness: 0.9 });
+  const binMaterial = new THREE.MeshStandardMaterial({ color: '#2d4a3c', roughness: 0.6, metalness: 0.3 });
+  const hydrantMaterial = new THREE.MeshStandardMaterial({ color: '#c23a2b', roughness: 0.5, metalness: 0.2 });
   const parapetMaterial = new THREE.MeshStandardMaterial({ roughness: 0.75 });
   const pathMaterial = new THREE.MeshStandardMaterial({ color: '#6c6a63', roughness: 0.95 });
   const sandMaterial = new THREE.MeshStandardMaterial({ color: '#6f6656', roughness: 1 });
@@ -1293,17 +1313,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const cloudInner = radius * 1.05 + 20;
     const cloudOuter = radius + reach * 1.6 + 60;
     const clouds = [];
-    const cloudGeometry = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    const cloudShapes = Array.from({ length: 5 }, () => createCloudGeometry(rand));
     const placeCloud = (cloud) => {
       cloud.userData.angle = rand() * Math.PI * 2;
       cloud.userData.dist = cloudInner + rand() * (cloudOuter - cloudInner);
       cloud.position.y = cloudAltitude + (rand() - 0.5) * 30;
-      const size = THREE.MathUtils.clamp(radius * 0.5, 50, 180) * (0.7 + rand() * 0.7);
-      cloud.scale.set(size * (1.3 + rand() * 0.6), 1, size);
+      const size = THREE.MathUtils.clamp(radius * 0.32, 40, 120) * (0.7 + rand() * 0.7);
+      cloud.scale.set(size, size * (0.75 + rand() * 0.4), size * (0.55 + rand() * 0.35));
       cloud.rotation.y = rand() * Math.PI;
     };
-    for (let i = 0; i < 12; i++) {
-      const cloud = new THREE.Mesh(cloudGeometry, cloudMaterial);
+    for (let i = 0; i < 14; i++) {
+      const cloud = new THREE.Mesh(cloudShapes[i % cloudShapes.length], cloudMaterial);
       placeCloud(cloud);
       cloud.renderOrder = 2;
       group.add(cloud);
@@ -1406,7 +1426,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const mx = (e.x1 + e.x2) / 2;
       const mz = (e.z1 + e.z2) / 2;
       quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.1);
-      if (e.kind === 'local' || e.kind === 'collector') {
+      // Suburban pavements; city blocks bring their own.
+      if ((e.kind === 'local' || e.kind === 'collector') && !inCore(mx, mz)) {
         const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
         const cb = nodes[e.b].edges.length > 1 ? clearAt(e, e.b) + 0.8 : 0;
         if (e.len - ca - cb > 1) {
@@ -1506,6 +1527,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Street lamps: staggered down both sides, arms reaching over the road.
     const lamps = [];
+    const furniture = { bins: [], hydrants: [], benches: [] };
     const lampPoints = [];
     for (const e of edges) {
       if (!e.lamps) continue;
@@ -1527,9 +1549,44 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const lz = e.z1 + e.dz * t + rz * off;
         lamps.push(placeMatrix(lx, (e.elev || 0) + lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
         lampPoints.push({ x: lx - rx * 1.15, z: lz - rz * 1.15 });
+        // Street furniture on city pavements, half way to the next lamp.
+        if (city && !e.elev && i < count && rand() < 0.55) {
+          const t2 = t + usable / count / 2;
+          const fx = e.x1 + e.dx * t2 + rx * off;
+          const fz = e.z1 + e.dz * t2 + rz * off;
+          const kind = rand();
+          const list = kind < 0.4 ? furniture.bins : kind < 0.7 ? furniture.hydrants : furniture.benches;
+          list.push(placeMatrix(fx, SLAB_HEIGHT, fz, 1, 1, 1, headingOf(-rx, -rz)));
+        }
       }
     }
     addInstanced(lampModel.pole, poleMaterial, lamps, { castShadow: true });
+    // Bins, hydrants and benches (benches face the street).
+    addInstanced(
+      mergeGeometries([new THREE.CylinderGeometry(0.2, 0.17, 0.6, 10).translate(0, 0.3, 0), new THREE.CylinderGeometry(0.22, 0.22, 0.05, 10).translate(0, 0.62, 0)]),
+      binMaterial,
+      furniture.bins
+    );
+    addInstanced(
+      mergeGeometries([
+        new THREE.CylinderGeometry(0.11, 0.13, 0.5, 8).translate(0, 0.25, 0),
+        new THREE.SphereGeometry(0.11, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.5, 0),
+        new THREE.CylinderGeometry(0.05, 0.05, 0.34, 6).rotateX(Math.PI / 2).translate(0, 0.33, 0),
+      ]),
+      hydrantMaterial,
+      furniture.hydrants
+    );
+    addInstanced(
+      mergeGeometries([
+        new THREE.BoxGeometry(0.42, 0.06, 1.4).translate(0, 0.42, 0),
+        new THREE.BoxGeometry(0.06, 0.38, 1.4).translate(-0.2, 0.68, 0),
+        new THREE.BoxGeometry(0.36, 0.4, 0.06).translate(0, 0.2, -0.62),
+        new THREE.BoxGeometry(0.36, 0.4, 0.06).translate(0, 0.2, 0.62),
+      ]),
+      woodMaterial,
+      furniture.benches,
+      { castShadow: true }
+    );
     addInstanced(lampModel.head, lampMaterial, lamps);
     // The glow lies well above everything flat it falls on (it is additive
     // and writes no depth, so the gap can't be seen); a centimetre-thin gap
@@ -1759,13 +1816,41 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * Vehicles driving the road network (traffic.js does the driving): saloons,
    * SUVs, vans and the odd bus, each type one set of instanced parts.
    */
+  /**
+   * A vehicle as instanced parts: a detailed model when loaded, else the
+   * built-in one (tinted body, glass, tyres). Names: CAR_MODEL_NAMES or the
+   * built-in sedan / suv / van / bus.
+   */
+  function vehicleKind(name) {
+    if (detailedCars[name]) return detailedCars[name];
+    const v = vehicles[name];
+    if (!v) return null;
+    return {
+      length: v.length,
+      parts: [
+        { geometry: v.body, material: carMaterial, tint: true, shadow: true },
+        { geometry: v.glass, material: carGlassMaterial },
+        { geometry: v.wheels, material: tyreMaterial },
+      ],
+      head: v.head,
+      tail: v.tail,
+    };
+  }
+
+  /** The traffic or parking mix that can be drawn right now: [[name, weight]]. */
+  function vehicleMix(mix, fallback) {
+    const ready = mix.filter(([name]) => detailedCars[name] || name === 'bus');
+    return ready.length > 2 ? ready : fallback;
+  }
+
   function buildTraffic(roads, signals, rand, parent) {
     const total = roads.edges.reduce((s, e) => s + (e.cars ? e.len : 0), 0);
     const count = Math.min(MAX_CARS, Math.round(total / 26));
-    const kinds = ['sedan', 'suv', 'van', 'bus'];
+    const mix = vehicleMix(TRAFFIC_MIX, [['sedan', 56], ['suv', 24], ['van', 14], ['bus', 6]]);
+    const kinds = mix.map(([name]) => name);
     const sim = createTraffic(roads, signals, rand, {
       count,
-      types: kinds.map((k, i) => ({ length: vehicles[k].length, weight: [0.56, 0.24, 0.14, 0.06][i] })),
+      types: mix.map(([name, weight]) => ({ length: vehicleKind(name).length, weight })),
     });
     if (!sim) return null;
 
@@ -1776,15 +1861,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     });
     const blank = new THREE.Matrix4();
     const sets = kinds.map((k, t) => {
-      const model = vehicles[k];
+      const model = vehicleKind(k);
       const ids = perType[t];
       if (!ids.length) return [];
       const mats = ids.map(() => blank);
       const colors = ids.map(() => (k === 'bus' ? new THREE.Color(rand() < 0.5 ? '#c8372d' : '#2f6fb3') : carColor(rand)));
       const meshes = [
-        addInstanced(model.body, carMaterial, mats, { colors, castShadow: true, parent }),
-        addInstanced(model.glass, carGlassMaterial, mats, { parent }),
-        addInstanced(model.wheels, tyreMaterial, mats, { parent }),
+        ...model.parts.map((p) => addInstanced(p.geometry, p.material, mats, { colors: p.tint ? colors : undefined, castShadow: !!p.shadow, parent })),
         addInstanced(model.head, headlightMaterial, mats, { parent }),
         addInstanced(model.tail, taillightMaterial, mats, { parent }),
       ];
@@ -1816,21 +1899,29 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   /** Parked cars from several builders, flushed into instanced meshes per type. */
   function createParkedCars() {
-    const byType = { sedan: [], suv: [], van: [] };
-    const colors = { sedan: [], suv: [], van: [] };
+    const mix = vehicleMix(PARKED_MIX, [['sedan', 60], ['suv', 28], ['van', 12]]);
+    const totalWeight = mix.reduce((sum, [, w]) => sum + w, 0);
+    const byType = {};
+    const colors = {};
     return {
       add(x, y, z, heading, rand) {
-        const r = rand();
-        const k = r < 0.6 ? 'sedan' : r < 0.88 ? 'suv' : 'van';
-        byType[k].push(placeMatrix(x, y, z, 1, 1, 1, heading));
-        colors[k].push(carColor(rand));
+        let r = rand() * totalWeight;
+        let k = mix[mix.length - 1][0];
+        for (const [name, w] of mix) {
+          if ((r -= w) < 0) {
+            k = name;
+            break;
+          }
+        }
+        (byType[k] ||= []).push(placeMatrix(x, y, z, 1, 1, 1, heading));
+        (colors[k] ||= []).push(carColor(rand));
       },
       flush(parent) {
         for (const k of Object.keys(byType)) {
-          const mats = byType[k];
-          addInstanced(vehicles[k].body, carMaterial, mats, { colors: colors[k], castShadow: true, parent });
-          addInstanced(vehicles[k].glass, carGlassMaterial, mats, { parent });
-          addInstanced(vehicles[k].wheels, tyreMaterial, mats, { parent });
+          const model = vehicleKind(k);
+          for (const p of model.parts) {
+            addInstanced(p.geometry, p.material, byType[k], { colors: p.tint ? colors[k] : undefined, castShadow: !!p.shadow, parent });
+          }
         }
       },
     };
@@ -2336,6 +2427,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Public API -------------------------------------------------------------------
   return {
     setCity,
+    /** Resolves once the detailed models have loaded (or failed to). */
+    ready: carsReady,
     // Point the camera somewhere by hand (used for screenshots and debugging).
     look(x, y, z, radius, polarDeg, azimuthDeg) {
       flyTo({ target: new THREE.Vector3(x, y, z), radius, polar: THREE.MathUtils.degToRad(polarDeg), azimuth: THREE.MathUtils.degToRad(azimuthDeg) }, 0);
@@ -2523,9 +2616,20 @@ function createBuildingMaterials(uniforms) {
           // panes of a curtain wall would glare at full strength.
           float room = mix(0.62, 1.12, smoothstep(open.y, open.w, f.y));
           float paneGain = style > 0.5 && style < 1.5 ? 0.55 : 1.0;
-          float glow = mix(coverage * 0.42 * avgRows * paneGain, win * lit * room * paneGain, detail);
+          // Blinds: in about half the rooms they're part way down, and the
+          // lit room only shows below them.
+          float blindDrop = step(0.5, cityHash(id + seed * 0.37 + 11.0)) * (0.15 + 0.6 * cityHash(id * 1.7 + seed + 2.3));
+          float belowBlind = step(f.y, open.w - (open.w - open.y) * blindDrop);
+          float shade = mix(0.22, 1.0, belowBlind);
+          float glow = mix(coverage * 0.42 * avgRows * paneGain, win * lit * room * paneGain * shade, detail);
           float glass = mix(coverage * 0.58 * avgRows, win * (1.0 - lit), detail);
 
+          // A slightly paler band along every floor line (not on curtain
+          // walls), so the floors read even where windows are dark.
+          if (style < 0.5 || style > 1.5) {
+            float floorLine = (1.0 - smoothstep(0.0, 0.07 + fw.y, f.y)) * rows;
+            diffuseColor.rgb *= 1.0 + floorLine * 0.16 * detail;
+          }
           // Dark glass catches a little of the evening sky.
           diffuseColor.rgb *= 1.0 - glass * 0.55;
           vec3 skyGlint = vec3(0.1, 0.14, 0.24) * (0.6 + 0.4 * smoothstep(0.0, 60.0, vCityPos.y));
@@ -2545,7 +2649,7 @@ function createBuildingMaterials(uniforms) {
         }`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v7';
+  material.customProgramCacheKey = () => 'codecity-building-v8';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {
@@ -2596,31 +2700,6 @@ function createFirGeometry() {
     new THREE.ConeGeometry(0.72, 1.15, 8).translate(0, 1.3, 0),
     new THREE.ConeGeometry(0.46, 1.0, 8).translate(0, 1.95, 0),
   ]);
-}
-
-/** Soft cloud puffs, drawn once into a canvas texture. */
-function createCloudTexture() {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const rand = mulberry32(7);
-  for (let i = 0; i < 26; i++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = Math.pow(rand(), 0.7) * size * 0.26;
-    const x = size / 2 + Math.cos(angle) * dist * 1.2;
-    const y = size / 2 + Math.sin(angle) * dist * 0.8;
-    const r = size * (0.08 + rand() * 0.12);
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, 'rgba(255,255,255,0.32)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-  }
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
 }
 
 function createGlowTexture() {

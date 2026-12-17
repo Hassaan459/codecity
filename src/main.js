@@ -103,7 +103,14 @@ function showDemoCity() {
   demoShownBefore = true;
 }
 
-showDemoCity();
+// Give the detailed car models a moment to load (they're small), then show
+// the demo; it goes ahead without them if they're slow.
+let repoShown = false;
+if (city) {
+  Promise.race([city.ready, new Promise((resolve) => setTimeout(resolve, 2500))]).then(() => {
+    if (!repoShown) showDemoCity();
+  });
+}
 
 // --- Mode switching -----------------------------------------------------------
 
@@ -144,6 +151,7 @@ function enterExplore(data, layout) {
   els.input.value = data.fullName;
   document.title = `${data.fullName} as a city | CodeCity`;
 
+  repoShown = true;
   city.setCity(layout, { interactive: true, animate: true, seed: data.fullName });
   city.setAutoRotate(false);
   setPressed(els.btnRotate, false);
