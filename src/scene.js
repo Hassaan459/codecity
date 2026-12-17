@@ -70,7 +70,7 @@ const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
 const WATER_LEVEL = 0.1;
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
 const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d', '#2f3a33', '#5b3030'];
-const LAWN_COLORS = ['#2f5a34', '#356338', '#2b5030', '#3a6a3a', '#2e5a3c'];
+const LAWN_COLOR = new THREE.Color('#33603a');
 const WINDOW_LIT = ['#ffcf8a', '#ffd9a0', '#ffc070', '#fff0d0'].map((c) => new THREE.Color(c).multiplyScalar(1.05));
 const WINDOW_DARK = new THREE.Color('#1a2332');
 const PEOPLE_COLORS = ['#2b2f3a', '#7a2630', '#2c4e7a', '#d9d4c7', '#3f6b4a', '#8a6a3c', '#5b3d6e', '#b8462e', '#1e1e22', '#6a7280'];
@@ -1052,8 +1052,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const g = h.garage;
       const bodyX = g ? -g * 1.5 : 0;
 
-      put(P.lawn, 0, 0, lotMid, h.lotW, 0.05, h.lotD);
-      P.lawnC.push(new THREE.Color(LAWN_COLORS[Math.floor(rand() * LAWN_COLORS.length)]));
+      // One shade for every lawn: lots on a bend overlap a little, and two
+      // different greens at the same height flicker against each other.
+      put(P.lawn, 0, 0, lotMid, h.lotW, 0.16, h.lotD);
+      P.lawnC.push(LAWN_COLOR);
       put(P.walls, bodyX, 0, 0, h.w, h.h, h.d);
       const wallColor = new THREE.Color(HOUSE_COLORS[Math.floor(h.tone * HOUSE_COLORS.length)]);
       P.wallC.push(wallColor);
@@ -1077,17 +1079,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         put(P.gable, gx, 1.73, front - 1.7, 3.4, 0.75, 3.7);
         P.gableC.push(roofColor);
         put(P.garageDoor, gx, 0.05, front + 0.02, 2.3, 1.35, 0.06);
-        put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.14, h.setback + 1.6);
+        put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.26, h.setback + 1.6);
         if (h.car) {
           const [x, z] = at(gx, front + h.setback * 0.55);
-          parked.add(x, 0.14, z, h.heading - Math.PI / 2 + (rand() < 0.5 ? Math.PI : 0), rand);
+          parked.add(x, 0.26, z, h.heading - Math.PI / 2 + (rand() < 0.5 ? Math.PI : 0), rand);
         }
       }
       // Front door, step and porch light; path to the pavement.
       const doorX = bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
       put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
-      put(P.drive, doorX, 0, front + 0.45, 1.1, 0.2, 0.8);
-      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.12, h.setback + 0.4);
+      put(P.drive, doorX, 0, front + 0.45, 1.1, 0.34, 0.8);
+      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.24, h.setback + 0.4);
       if (h.lit > 0.25) put(P.porch, doorX + 0.5, 1.15, front + 0.06, 0.12, 0.16, 0.08);
 
       // Windows on every face, storey by storey, some warmly lit.
@@ -1125,8 +1127,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       if (h.pool && backDepth > 4.5) {
         const pz = -front - 1 - Math.min(backDepth - 2, 3.2) / 2 - 0.3;
-        put(P.deck, bodyX, 0, pz, 4.4, 0.14, 3.1);
-        put(P.pool, bodyX, 0.05, pz, 3.4, 0.14, 2.1);
+        put(P.deck, bodyX, 0, pz, 4.4, 0.26, 3.1);
+        put(P.pool, bodyX, 0.1, pz, 3.4, 0.26, 2.1);
       }
     }
 
@@ -1390,7 +1392,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           for (const side of [-1, 1]) {
             const ox = -e.dz * side * (e.width / 2 + 0.75);
             const oz = e.dx * side * (e.width / 2 + 0.75);
-            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.2);
+            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.34);
           }
         }
       }
@@ -1513,7 +1515,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // made it flicker against the road from a distance.
     addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.0, 0), poolMaterial, lamps.map((m) => {
       const g = m.clone();
-      g.elements[13] = Math.max(g.elements[13], 0) + (g.elements[13] > 0.1 ? 0.2 : 0.35);
+      g.elements[13] = Math.max(g.elements[13], 0) + (g.elements[13] > 0.1 ? 0.2 : 0.5);
       return g;
     }));
     return { lampPoints };
