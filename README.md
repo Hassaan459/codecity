@@ -35,7 +35,8 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | File | What it does |
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
-| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; each district gets its own grid angle, like the quarters of a real city |
+| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; blocks vary in size, and some are left open as tree-lined squares |
+| `src/assets.js` | Loads the downloaded car, house and tree models, with simple stand-ins for drawing far away |
 | `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |
 | `src/roads.js` | Joins every street into one road network of junctions and road pieces |
 | `src/traffic.js` | Drives cars along that network: lanes, turns at junctions and traffic lights |
@@ -47,4 +48,8 @@ The GitHub API allows 60 requests an hour without signing in. Each city uses two
 
 ## Credits
 
-Car models: [Car Kit](https://kenney.nl/assets/car-kit) by Kenney, CC0 (public domain). They're in `assets/cars`, with the licence.
+Models by [Kenney](https://kenney.nl), all CC0 (public domain), each folder with its licence:
+
+- Cars: [Car Kit](https://kenney.nl/assets/car-kit), in `assets/cars`
+- Houses: [City Kit (Suburban)](https://kenney.nl/assets/city-kit-suburban), in `assets/houses`
+- Trees: [Nature Kit](https://kenney.nl/assets/nature-kit), in `assets/trees`

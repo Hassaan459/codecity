@@ -7,7 +7,6 @@
 
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const flat = (g) => (g.index ? g.toNonIndexed() : g);
 const merge = (parts) => {
@@ -302,90 +301,6 @@ export function createStreetLampModel() {
   };
 }
 
-// --- Detailed car models (Kenney Car Kit, CC0) ------------------------------------
-
-/** Models in assets/cars (Kenney Car Kit 3.1, CC0: see assets/cars/License.txt). */
-export const CAR_MODEL_NAMES = [
-  'sedan', 'sedan-sports', 'hatchback-sports', 'suv', 'suv-luxury', 'taxi',
-  'van', 'police', 'ambulance', 'delivery', 'truck', 'garbage-truck',
-];
-const SEDAN_LENGTH = 2.35; // the whole set is scaled so the sedan is this long
-
-/**
- * Loads the detailed cars. Each becomes one merged geometry (body, wheels and
- * all, sharing the kit's colour-map texture), facing +x with its base at
- * y = 0, plus small boxes for head and tail lights that glow at night.
- * Resolves to { name: { length, width, parts: [{ geometry, material }], head, tail } };
- * models that fail to load are left out.
- */
-export async function loadCarModels(base) {
-  const loader = new GLTFLoader();
-  const loaded = await Promise.all(
-    CAR_MODEL_NAMES.map((name) =>
-      loader
-        .loadAsync(`${base}/${name}.glb`)
-        .then((gltf) => [name, gltf])
-        .catch(() => null)
-    )
-  );
-  const raw = {};
-  let material = null;
-  for (const entry of loaded) {
-    if (!entry) continue;
-    const [name, gltf] = entry;
-    gltf.scene.updateMatrixWorld(true);
-    const parts = [];
-    gltf.scene.traverse((o) => {
-      if (!o.isMesh) return;
-      material ||= o.material;
-      const g = o.geometry.clone().applyMatrix4(o.matrixWorld);
-      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(key)) g.deleteAttribute(key);
-      parts.push(g.index ? g.toNonIndexed() : g);
-    });
-    if (!parts.length) continue;
-    // The kit faces +z; the city's vehicles face +x.
-    raw[name] = mergeGeometries(parts).rotateY(Math.PI / 2);
-  }
-  if (!raw.sedan || !material) return {};
-  raw.sedan.computeBoundingBox();
-  const sb = raw.sedan.boundingBox;
-  const scale = SEDAN_LENGTH / (sb.max.x - sb.min.x);
-
-  // Crisp colour-map texture, and paint that catches the street lights.
-  material = material.clone();
-  if (material.map) {
-    material.map.magFilter = THREE.NearestFilter;
-    material.map.colorSpace = THREE.SRGBColorSpace;
-  }
-  material.roughness = 0.45;
-  material.metalness = 0.25;
-
-  const out = {};
-  for (const [name, geometry] of Object.entries(raw)) {
-    geometry.scale(scale, scale, scale);
-    geometry.computeBoundingBox();
-    const b = geometry.boundingBox;
-    geometry.translate(-(b.max.x + b.min.x) / 2, -b.min.y, -(b.max.z + b.min.z) / 2);
-    const length = b.max.x - b.min.x;
-    const width = b.max.z - b.min.z;
-    const height = b.max.y - b.min.y;
-    const lamp = (x, size) =>
-      mergeGeometries(
-        [-1, 1].map((side) =>
-          new THREE.BoxGeometry(0.06, size, 0.2).translate(x, Math.min(0.55, height * 0.32), side * width * 0.32)
-        )
-      );
-    out[name] = {
-      length,
-      width,
-      parts: [{ geometry, material }],
-      head: lamp(length / 2 + 0.01, 0.12),
-      tail: lamp(-length / 2 - 0.01, 0.1),
-    };
-  }
-  return out;
-}
-
 // --- Clouds ---------------------------------------------------------------------
 
 /**
@@ -395,7 +310,7 @@ export async function loadCarModels(base) {
  */
 export function createCloudGeometry(rand) {
   const puffs = [];
-  const count = 7 + Math.floor(rand() * 6);
+  const count = 11 + Math.floor(rand() * 8);
   for (let i = 0; i < count; i++) {
     const t = (i / (count - 1)) * 2 - 1; // -1..1 along the cloud
     const r = (0.17 + rand() * 0.08) * (1 - 0.45 * t * t);
@@ -409,12 +324,12 @@ export function createCloudGeometry(rand) {
       const n = 1 + 0.12 * Math.sin(x * 31 + i) * Math.sin(y * 27 + z * 23);
       pos.setXYZ(v, x * n, y * n, z * n);
     }
-    g.translate(t * 0.5 + (rand() - 0.5) * 0.08, r * 0.55 + rand() * 0.06, (rand() - 0.5) * 0.22);
+    g.translate(t * 0.5 + (rand() - 0.5) * 0.1, r * 0.5 + rand() * 0.08, (rand() - 0.5) * 0.4);
     puffs.push(g);
   }
   // A few smaller puffs on top for a billowing crown.
-  for (let i = 0; i < 3; i++) {
-    const r = 0.1 + rand() * 0.06;
+  for (let i = 0; i < 6; i++) {
+    const r = 0.1 + rand() * 0.07;
     const g = new THREE.IcosahedronGeometry(r, 2).translate((rand() - 0.5) * 0.5, 0.26 + rand() * 0.08, (rand() - 0.5) * 0.15);
     puffs.push(g);
   }
@@ -430,8 +345,8 @@ export function createCloudGeometry(rand) {
   cloud.computeBoundingBox();
   const top = cloud.boundingBox.max.y;
   const colors = new Float32Array(pos.count * 3);
-  const shadow = new THREE.Color('#323b55');
-  const lit = new THREE.Color('#a7b0c8');
+  const shadow = new THREE.Color('#252c42');
+  const lit = new THREE.Color('#7f88a6');
   const c = new THREE.Color();
   for (let v = 0; v < pos.count; v++) {
     c.copy(shadow).lerp(lit, Math.min(1, Math.max(0, pos.getY(v) / top)) ** 0.8);

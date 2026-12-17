@@ -17,9 +17,9 @@ import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
 import { buildRoadGraph } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
+import { loadCars, loadHouses, loadTrees } from './assets.js';
 import {
   createVehicleModels,
-  loadCarModels,
   createCloudGeometry,
   createPersonModel,
   createBoatModel,
@@ -64,7 +64,10 @@ const GROW_DURATION = 0.9; // seconds for one building to rise
 const FLIGHT_DURATION = 1.6;
 const LABEL_LIMIT = 48;
 const COLLISION_CELL = 12;
-const MAX_CARS = 460;
+const MAX_CARS = 1400;
+// Detailed models are drawn within this distance of the camera, cheap
+// stand-ins beyond it.
+const LOD_NEAR = 230;
 // Who's on the road, and who's parked: [model name, weight].
 const TRAFFIC_MIX = [
   ['sedan', 20], ['hatchback-sports', 10], ['suv', 14], ['suv-luxury', 8], ['sedan-sports', 6], ['taxi', 9],
@@ -73,9 +76,9 @@ const TRAFFIC_MIX = [
 const PARKED_MIX = [
   ['sedan', 26], ['hatchback-sports', 16], ['suv', 18], ['suv-luxury', 12], ['sedan-sports', 8], ['van', 10], ['taxi', 3], ['delivery', 3],
 ];
-const MAX_PEOPLE = 900;
+const MAX_PEOPLE = 2600;
 const SIDEWALK = 1.25; // pavement round each city block, kerb included
-const MAX_TREES = 4000;
+const MAX_TREES = 14000;
 const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
 const WATER_LEVEL = 0.3; // well above the ground plane that runs under the river
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
@@ -105,7 +108,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   // --- Renderer ----------------------------------------------------------------
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.45;
@@ -347,9 +350,22 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     vertexColors: true,
     roughness: 1,
     metalness: 0,
-    emissive: '#10162a',
+    emissive: '#0c1122',
     flatShading: false,
+    transparent: true,
   });
+  // Clouds that drift close to the camera thin out instead of blocking the view.
+  const cloudFade = { value: new THREE.Vector2(60, 200) };
+  cloudMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms.uCloudFade = cloudFade;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vCamDist;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCamDist = -mvPosition.z;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCamDist;\nuniform vec2 uCloudFade;')
+      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.a *= smoothstep(uCloudFade.x, uCloudFade.y, vCamDist) * 0.92;');
+  };
+  cloudMaterial.customProgramCacheKey = () => 'codecity-cloud-v2';
   const heliMaterial = new THREE.MeshStandardMaterial({ color: '#2a2f3a', roughness: 0.5, metalness: 0.5 });
   const searchlightMaterial = new THREE.ShaderMaterial({
     transparent: true,
@@ -410,12 +426,25 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const boatMaterial = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 });
   const vehicles = createVehicleModels();
   const people = createPersonModel();
-  // Detailed cars (Kenney Car Kit, CC0) load in the background; until they
-  // arrive, or if they can't, the simple built-in vehicles stand in.
-  const detailedCars = {};
-  const carsReady = loadCarModels('assets/cars')
-    .then((models) => Object.assign(detailedCars, models))
-    .catch(() => {});
+  // Downloaded models (Kenney's CC0 kits) load in the background; until
+  // they arrive, or if they can't, the built-in models stand in.
+  const assets = { cars: null, carMaterial: null, houses: null, trees: null };
+  const assetsReady = Promise.all([
+    loadCars('assets/cars')
+      .then((r) => r && Object.assign(assets, { cars: r.models, carMaterial: r.material }))
+      .catch(() => {}),
+    loadHouses('assets/houses')
+      .then((r) => r && Object.assign(assets, { houses: r.houses, houseMaterial: createHouseMaterial(r.material) }))
+      .catch(() => {}),
+    loadTrees('assets/trees')
+      .then((r) => r && (assets.trees = r))
+      .catch(() => {}),
+  ]);
+  const farCarMaterials = {};
+  const treeMaterial = createTreeMaterial();
+  const houseFarMaterial = createHouseFarMaterial();
+  // Level-of-detail sets of the current city, re-sorted as the camera moves.
+  let currentLods = [];
   const tyreMaterial = new THREE.MeshStandardMaterial({ color: '#16171b', roughness: 0.9 });
   const binMaterial = new THREE.MeshStandardMaterial({ color: '#2d4a3c', roughness: 0.6, metalness: 0.3 });
   const hydrantMaterial = new THREE.MeshStandardMaterial({ color: '#c23a2b', roughness: 0.5, metalness: 0.2 });
@@ -494,6 +523,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    */
   function setCity(layout, { interactive: isInteractive = true, animate = true, seed = 'city' } = {}) {
     clearCity();
+    currentLods = [];
     interactive = isInteractive;
     renderer.domElement.style.cursor = '';
 
@@ -532,7 +562,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(pockets, rand, trees);
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
-    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand);
+    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked);
+    fillGaps(core, cityBlocks, parks, roads.edges, outskirts.houses, trees, rand);
     buildRiver(outskirts, lampPoints, rand, trees);
     const boats = buildBoats(outskirts, rand, lateGroup);
     buildHouses(outskirts.houses, trees, outskirts.trees, rand, parked);
@@ -549,6 +580,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const labels = buildLabels(districts);
 
     city = {
+      lods: currentLods,
       buildings,
       bounds,
       center,
@@ -680,6 +712,57 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
   /** Every city block: a raised pavement with a pale kerb, and the lot inside. */
+  /**
+   * Bare ground left inside the city (between districts, round odd corners)
+   * gets groves of trees and open meadows, so no patch looks unfinished.
+   */
+  function fillGaps(core, cityBlocks, parks, edges, houses, trees, rand) {
+    const C = 3;
+    const nx = Math.ceil((core.maxX - core.minX) / C);
+    const nz = Math.ceil((core.maxZ - core.minZ) / C);
+    if (nx <= 0 || nz <= 0 || nx * nz > 3e6) return;
+    const used = new Uint8Array(nx * nz);
+    const mark = (x0, z0, x1, z1) => {
+      if (!(Number.isFinite(x0) && Number.isFinite(z0) && x1 >= x0 && z1 >= z0)) return;
+      const i0 = Math.max(0, Math.floor((x0 - core.minX) / C));
+      const i1 = Math.min(nx - 1, Math.floor((x1 - core.minX) / C));
+      const j0 = Math.max(0, Math.floor((z0 - core.minZ) / C));
+      const j1 = Math.min(nz - 1, Math.floor((z1 - core.minZ) / C));
+      if (i0 > i1 || j0 > j1) return;
+      for (let j = j0; j <= j1; j++) used.fill(1, j * nx + i0, j * nx + i1 + 1);
+    };
+    const pad = SIDEWALK + 1.5;
+    for (const b of cityBlocks) mark(b.x - pad, b.y - pad, b.x + b.width + pad, b.y + b.depth + pad);
+    for (const p of parks) mark(p.x - 1, p.y - 1, p.x + p.width + 1, p.y + p.depth + 1);
+    for (const h of houses) {
+      const r = Math.hypot(h.lotW, h.lotD) / 2 + 1.5;
+      mark(h.x - r, h.z - r, h.x + r, h.z + r);
+    }
+    for (const e of edges) {
+      const half = e.width / 2 + 2.5;
+      for (let t = 0; t <= e.len; t += 1.5) {
+        const x = e.x1 + e.dx * t;
+        const z = e.z1 + e.dz * t;
+        mark(x - half, z - half, x + half, z + half);
+      }
+    }
+    // Groves: a coarse hash decides where trees cluster and where it's meadow.
+    const grove = (i, j) => {
+      const h = Math.sin(Math.floor(i / 4) * 127.1 + Math.floor(j / 4) * 311.7) * 43758.5453;
+      return h - Math.floor(h);
+    };
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
+        if (used[j * nx + i]) continue;
+        const chance = 0.12 + grove(i, j) * 0.7;
+        if (rand() > chance) continue;
+        const x = core.minX + (i + 0.15 + rand() * 0.7) * C;
+        const z = core.minZ + (j + 0.15 + rand() * 0.7) * C;
+        trees.add(x, 0, z, 0.6 + rand() * 0.6, rand);
+      }
+    }
+  }
+
   function buildPlots(cityBlocks) {
     const around = (b, pad, y1) => ({ x: b.x - pad, z: b.y - pad, w: b.width + pad * 2, d: b.depth + pad * 2, y0: 0, y1, heading: b.heading });
     addSlabs(cityBlocks.map((b) => around(b, SIDEWALK, SLAB_HEIGHT * 0.8)), kerbMaterial);
@@ -691,7 +774,84 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * Collects trees from several builders into a few instanced meshes: broad
    * leafy trees with lumpy, many-lobed crowns, and some tiered conifers.
    */
+  /**
+   * Instances drawn in detail near the camera and as cheap stand-ins further
+   * away. variants: [{ near: parts, far: parts }], parts: [{ geometry,
+   * material, tint?, shadow? }]. Each item is a matrix (and a colour, used
+   * by tinted parts). Re-sorted a few times a second while the camera moves.
+   */
+  function createLod(variants, nearDist = LOD_NEAR) {
+    const items = variants.map(() => ({ mats: [], colors: [] }));
+    const lod = {
+      sets: [],
+      last: { x: Infinity, y: Infinity, z: Infinity, t: -Infinity },
+      add(v, matrix, color = null) {
+        items[v].mats.push(matrix);
+        items[v].colors.push(color);
+      },
+      flush(parent = cityGroup) {
+        lod.sets = variants.map((variant, v) => {
+          const { mats, colors } = items[v];
+          const n = mats.length;
+          if (!n) return null;
+          const xs = new Float32Array(n);
+          const zs = new Float32Array(n);
+          mats.forEach((m, i) => {
+            xs[i] = m.elements[12];
+            zs[i] = m.elements[14];
+          });
+          const make = (parts) =>
+            parts.map((p) => {
+              const mesh = new THREE.InstancedMesh(p.geometry, p.material, n);
+              if (p.tint) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
+              mesh.castShadow = !!p.shadow;
+              mesh.receiveShadow = !!p.receive;
+              mesh.frustumCulled = false;
+              mesh.count = 0;
+              parent.add(mesh);
+              return mesh;
+            });
+          return { mats, colors, xs, zs, n, near: make(variant.near), far: make(variant.far) };
+        });
+        currentLods.push(lod);
+      },
+      update(cam, now, force = false) {
+        const { last } = lod;
+        if (!force) {
+          if (now - last.t < 0.2) return;
+          if (Math.hypot(cam.x - last.x, cam.y - last.y, cam.z - last.z) < nearDist * 0.05) return;
+        }
+        Object.assign(last, { x: cam.x, y: cam.y, z: cam.z, t: now });
+        const reach = nearDist * nearDist - cam.y * cam.y;
+        for (const set of lod.sets) {
+          if (!set) continue;
+          let nn = 0;
+          let nf = 0;
+          for (let i = 0; i < set.n; i++) {
+            const dx = set.xs[i] - cam.x;
+            const dz = set.zs[i] - cam.z;
+            const near = dx * dx + dz * dz < reach;
+            const idx = near ? nn++ : nf++;
+            for (const m of near ? set.near : set.far) {
+              m.instanceMatrix.array.set(set.mats[i].elements, idx * 16);
+              if (m.instanceColor && set.colors[i]) set.colors[i].toArray(m.instanceColor.array, idx * 3);
+            }
+          }
+          for (const [list, count] of [[set.near, nn], [set.far, nf]]) {
+            for (const m of list) {
+              m.count = count;
+              m.instanceMatrix.needsUpdate = true;
+              if (m.instanceColor) m.instanceColor.needsUpdate = true;
+            }
+          }
+        }
+      },
+    };
+    return lod;
+  }
+
   function createTreeBatch() {
+    if (assets.trees) return createModelTreeBatch(assets.trees);
     const trunks = [];
     const crowns = [];
     const colors = [];
@@ -718,6 +878,33 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       },
     };
   }
+  /** Trees from the Nature Kit: broadleaf and conifer kinds, tinted per tree. */
+  function createModelTreeBatch(models) {
+    const broad = [];
+    const conifers = [];
+    models.forEach((m, i) => (m.conifer ? conifers : broad).push(i));
+    const lod = createLod(
+      models.map((m) => ({
+        near: [{ geometry: m.near, material: treeMaterial, tint: true, shadow: true, receive: true }],
+        far: [{ geometry: m.far, material: treeMaterial, tint: true }],
+      }))
+    );
+    return {
+      add(x, y, z, s, rand) {
+        const conifer = rand() < 0.26 && conifers.length;
+        const pool = conifer ? conifers : broad.length ? broad : conifers;
+        const v = pool[Math.floor(rand() * pool.length)];
+        const k = s * (1.55 + rand() * 0.5);
+        const color = new THREE.Color((conifer ? CONIFER_COLORS : TREE_COLORS)[Math.floor(rand() * (conifer ? CONIFER_COLORS : TREE_COLORS).length)]);
+        color.offsetHSL((rand() - 0.5) * 0.03, 0, (rand() - 0.5) * 0.06);
+        lod.add(v, placeMatrix(x, y, z, k, k * (0.9 + rand() * 0.3), k, rand() * Math.PI * 2), color);
+      },
+      flush() {
+        lod.flush(cityGroup);
+      },
+    };
+  }
+
 
   /**
    * Leftover lots: one plaza with a fountain near downtown, some parking
@@ -1053,7 +1240,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       parkMaterial
     );
     for (const p of lots) {
-      const count = Math.min(220, Math.max(1, Math.round((p.width * p.depth) / 11)));
+      // Squares are airier than the little gardens between buildings.
+      const count = Math.min(220, Math.max(1, Math.round((p.width * p.depth) / (p.square ? 26 : 11))));
       const margin = inset + 0.9;
       for (let i = 0; i < count; i++) {
         const lx = (rand() - 0.5) * Math.max(0, p.width - margin * 2);
@@ -1078,6 +1266,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       chimney: [], door: [], porch: [], frame: [], win: [], winC: [], garageDoor: [],
       drive: [], fence: [], fenceC: [], pool: [], deck: [],
     };
+    // Downloaded houses (City Kit Suburban), detailed near the camera.
+    const houseModels = assets.houses;
+    const houseLod = houseModels
+      ? createLod(
+          houseModels.map((m) => ({
+            near: [{ geometry: m.near, material: assets.houseMaterial, shadow: true, receive: true }],
+            far: [{ geometry: m.far, material: houseFarMaterial, shadow: true }],
+          }))
+        )
+      : null;
     for (const h of houses) {
       const c = Math.cos(h.heading);
       const n = Math.sin(h.heading);
@@ -1097,12 +1295,26 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       // different greens at the same height flicker against each other.
       put(P.lawn, 0, 0, lotMid, h.lotW, 0.16, h.lotD);
       P.lawnC.push(LAWN_COLOR);
-      put(P.walls, bodyX, 0, 0, h.w, h.h, h.d);
       const wallColor = new THREE.Color(HOUSE_COLORS[Math.floor(h.tone * HOUSE_COLORS.length)]);
-      P.wallC.push(wallColor);
-
-      // Roof.
       const roofColor = new THREE.Color(ROOF_COLORS[Math.floor(h.roofTone * ROOF_COLORS.length)]);
+
+      // A downloaded house where there is one (apartment blocks stay
+      // built-in): the model whose shape best fits the plot, scaled to it.
+      const modelled = houseLod && h.kind === 'house';
+      if (modelled) {
+        const span = h.w + (g ? 3 : 0);
+        const aspect = span / h.d;
+        const ranked = houseModels.map((m, i) => [Math.abs(m.size.x / m.size.z - aspect), i]).sort((a, b) => a[0] - b[0]);
+        const v = ranked[Math.floor(h.seed * Math.min(6, ranked.length))][1];
+        const m = houseModels[v];
+        const sc = Math.min((span + 0.6) / m.size.x, (h.d + 1.4) / m.size.z) * (0.95 + rand() * 0.1);
+        const [x, z] = at(0, 0);
+        houseLod.add(v, placeMatrix(x, 0.1, z, sc, sc, sc, h.heading));
+      }
+
+      if (!modelled) {
+      put(P.walls, bodyX, 0, 0, h.w, h.h, h.d);
+      P.wallC.push(wallColor);
       if (h.roof === 'flat') {
         put(P.flat, bodyX, h.h, 0, h.w + 0.2, 0.25, h.d + 0.2);
       } else {
@@ -1111,15 +1323,18 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         (h.roof === 'hip' ? P.hipC : P.gableC).push(roofColor);
         if (rand() < 0.4) put(P.chimney, bodyX + h.w * 0.28 * (rand() < 0.5 ? -1 : 1), h.h, -h.d * 0.12, 0.42, roofH * 0.85 + 0.5, 0.42);
       }
+      }
 
       // Garage, its door, and a driveway to the street (with a car, often).
       if (g) {
         const gx = g * (h.w / 2);
-        put(P.walls, gx, 0, front - 1.7, 3, 1.75, 3.4);
-        P.wallC.push(wallColor);
-        put(P.gable, gx, 1.73, front - 1.7, 3.4, 0.75, 3.7);
-        P.gableC.push(roofColor);
-        put(P.garageDoor, gx, 0.05, front + 0.02, 2.3, 1.35, 0.06);
+        if (!modelled) {
+          put(P.walls, gx, 0, front - 1.7, 3, 1.75, 3.4);
+          P.wallC.push(wallColor);
+          put(P.gable, gx, 1.73, front - 1.7, 3.4, 0.75, 3.7);
+          P.gableC.push(roofColor);
+          put(P.garageDoor, gx, 0.05, front + 0.02, 2.3, 1.35, 0.06);
+        }
         put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.26, h.setback + 1.6);
         if (h.car) {
           const [x, z] = at(gx, front + h.setback * 0.55);
@@ -1128,9 +1343,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       // Front door, step and porch light; path to the pavement.
       const doorX = bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
+      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.24, h.setback + 0.4);
+      if (!modelled) {
       put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
       put(P.drive, doorX, 0, front + 0.45, 1.1, 0.34, 0.8);
-      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.24, h.setback + 0.4);
       if (h.lit > 0.25) put(P.porch, doorX + 0.5, 1.15, front + 0.06, 0.12, 0.16, 0.08);
 
       // Windows on every face, storey by storey, some warmly lit.
@@ -1156,6 +1372,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           addWindow(bodyX + side * (h.w / 2 + 0.01), y, 0, false);
         }
       }
+      }
 
       // Back garden: fence, pool and deck.
       const backZ = -(front + backDepth);
@@ -1173,6 +1390,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
     }
 
+    houseLod?.flush(cityGroup);
     const late = { castShadow: true, receiveShadow: true };
     addInstanced(unitBox(), lawnMaterial, P.lawn, { colors: P.lawnC, receiveShadow: true });
     addInstanced(unitBox(), houseMaterial, P.walls, { colors: P.wallC, ...late });
@@ -1310,19 +1528,20 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // Soft clouds drifting over the outskirts (kept off the city itself so
     // they never veil it from the default view).
     const cloudAltitude = maxHeight * 1.3 + radius * 0.25 + 40;
-    const cloudInner = radius * 1.05 + 20;
-    const cloudOuter = radius + reach * 1.6 + 60;
+    const cloudInner = radius * 0.85 + 20;
+    const cloudOuter = radius + reach * 1.9 + 120;
     const clouds = [];
-    const cloudShapes = Array.from({ length: 5 }, () => createCloudGeometry(rand));
+    const cloudShapes = Array.from({ length: 8 }, () => createCloudGeometry(rand));
     const placeCloud = (cloud) => {
       cloud.userData.angle = rand() * Math.PI * 2;
       cloud.userData.dist = cloudInner + rand() * (cloudOuter - cloudInner);
       cloud.position.y = cloudAltitude + (rand() - 0.5) * 30;
-      const size = THREE.MathUtils.clamp(radius * 0.32, 40, 120) * (0.7 + rand() * 0.7);
-      cloud.scale.set(size, size * (0.75 + rand() * 0.4), size * (0.55 + rand() * 0.35));
+      const size = THREE.MathUtils.clamp(radius * 0.55, 70, 230) * (0.6 + rand() * 0.9);
+      cloud.scale.set(size, size * (0.6 + rand() * 0.4), size * (0.6 + rand() * 0.4));
       cloud.rotation.y = rand() * Math.PI;
     };
-    for (let i = 0; i < 14; i++) {
+    cloudFade.value.set(radius * 0.8 + 60, radius * 1.5 + 160);
+    for (let i = 0; i < 42; i++) {
       const cloud = new THREE.Mesh(cloudShapes[i % cloudShapes.length], cloudMaterial);
       placeCloud(cloud);
       cloud.renderOrder = 2;
@@ -1397,7 +1616,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * crossings and traffic lights at signalled junctions, and street lamps
    * whose arms reach out over the road. Returns the lamp positions.
    */
-  function buildStreets(roads, core, culs, rand) {
+  function buildStreets(roads, core, culs, rand, parked) {
     const { nodes, edges } = roads;
     const inCore = (x, z) => x > core.minX + 2 && x < core.maxX - 2 && z > core.minZ + 2 && z < core.maxZ - 2;
     const headingOf = (ux, uz) => Math.atan2(-uz, ux);
@@ -1550,17 +1769,44 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         lamps.push(placeMatrix(lx, (e.elev || 0) + lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
         lampPoints.push({ x: lx - rx * 1.15, z: lz - rz * 1.15 });
         // Street furniture on city pavements, half way to the next lamp.
-        if (city && !e.elev && i < count && rand() < 0.55) {
-          const t2 = t + usable / count / 2;
-          const fx = e.x1 + e.dx * t2 + rx * off;
-          const fz = e.z1 + e.dz * t2 + rz * off;
-          const kind = rand();
-          const list = kind < 0.4 ? furniture.bins : kind < 0.7 ? furniture.hydrants : furniture.benches;
-          list.push(placeMatrix(fx, SLAB_HEIGHT, fz, 1, 1, 1, headingOf(-rx, -rz)));
+        if (city && !e.elev && i < count) {
+          for (const frac of [0.33, 0.66]) {
+            if (rand() > 0.8) continue;
+            const t2 = t + (usable / count) * frac;
+            const fx = e.x1 + e.dx * t2 + rx * off;
+            const fz = e.z1 + e.dz * t2 + rz * off;
+            const kind = rand();
+            const list = kind < 0.35 ? furniture.bins : kind < 0.55 ? furniture.hydrants : furniture.benches;
+            list.push(placeMatrix(fx, SLAB_HEIGHT, fz, 1, 1, 1, headingOf(-rx, -rz)));
+          }
         }
       }
     }
     addInstanced(lampModel.pole, poleMaterial, lamps, { castShadow: true });
+
+    // Cars parked along the kerbs of city streets, nose to tail with gaps,
+    // facing the way the traffic on their side runs.
+    for (const e of edges) {
+      if (e.elev || (e.kind !== 'local' && e.kind !== 'avenue')) continue;
+      if (!inCore((e.x1 + e.x2) / 2, (e.z1 + e.z2) / 2)) continue;
+      const lane = Math.min(2, Math.max(0.95, e.width * 0.15));
+      const off = lane + 1.55;
+      const ca = clearAt(e, e.a) + 4.5;
+      const cb = clearAt(e, e.b) + 4.5;
+      const usable = e.len - ca - cb;
+      if (usable < 6) continue;
+      const slots = Math.floor(usable / 6.2);
+      for (const side of [1, -1]) {
+        const rx = -e.dz * side;
+        const rz = e.dx * side;
+        const heading = side > 0 ? headingOf(e.dx, e.dz) : headingOf(-e.dx, -e.dz);
+        for (let k = 0; k < slots; k++) {
+          if (rand() > 0.5) continue;
+          const t = ca + 3.1 + k * 6.2 + (rand() - 0.5) * 0.6;
+          parked.add(e.x1 + e.dx * t + rx * off, 0.1, e.z1 + e.dz * t + rz * off, heading, rand);
+        }
+      }
+    }
     // Bins, hydrants and benches (benches face the street).
     addInstanced(
       mergeGeometries([new THREE.CylinderGeometry(0.2, 0.17, 0.6, 10).translate(0, 0.3, 0), new THREE.CylinderGeometry(0.22, 0.22, 0.05, 10).translate(0, 0.62, 0)]),
@@ -1822,16 +2068,27 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * built-in sedan / suv / van / bus.
    */
   function vehicleKind(name) {
-    if (detailedCars[name]) return detailedCars[name];
+    const m = assets.cars?.[name];
+    if (m) {
+      farCarMaterials[name] ||= new THREE.MeshStandardMaterial({ color: m.farColor, roughness: 0.5, metalness: 0.2 });
+      return {
+        length: m.length,
+        near: [{ geometry: m.near, material: assets.carMaterial, shadow: true }],
+        far: [{ geometry: m.far, material: farCarMaterials[name] }],
+        head: m.head,
+        tail: m.tail,
+      };
+    }
     const v = vehicles[name];
     if (!v) return null;
     return {
       length: v.length,
-      parts: [
+      near: [
         { geometry: v.body, material: carMaterial, tint: true, shadow: true },
         { geometry: v.glass, material: carGlassMaterial },
         { geometry: v.wheels, material: tyreMaterial },
       ],
+      far: [{ geometry: v.body, material: carMaterial, tint: true }],
       head: v.head,
       tail: v.tail,
     };
@@ -1839,13 +2096,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   /** The traffic or parking mix that can be drawn right now: [[name, weight]]. */
   function vehicleMix(mix, fallback) {
-    const ready = mix.filter(([name]) => detailedCars[name] || name === 'bus');
+    const ready = mix.filter(([name]) => assets.cars?.[name] || name === 'bus');
     return ready.length > 2 ? ready : fallback;
   }
 
   function buildTraffic(roads, signals, rand, parent) {
     const total = roads.edges.reduce((s, e) => s + (e.cars ? e.len : 0), 0);
-    const count = Math.min(MAX_CARS, Math.round(total / 26));
+    const count = Math.min(MAX_CARS, Math.round(total / 12));
     const mix = vehicleMix(TRAFFIC_MIX, [['sedan', 56], ['suv', 24], ['van', 14], ['bus', 6]]);
     const kinds = mix.map(([name]) => name);
     const sim = createTraffic(roads, signals, rand, {
@@ -1859,32 +2116,64 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       car.slot = perType[car.type].length;
       perType[car.type].push(i);
     });
-    const blank = new THREE.Matrix4();
+    // Each type: detailed parts for cars near the camera, a cheap stand-in
+    // for the rest (re-sorted every frame), and lights for all.
     const sets = kinds.map((k, t) => {
       const model = vehicleKind(k);
-      const ids = perType[t];
-      if (!ids.length) return [];
-      const mats = ids.map(() => blank);
-      const colors = ids.map(() => (k === 'bus' ? new THREE.Color(rand() < 0.5 ? '#c8372d' : '#2f6fb3') : carColor(rand)));
-      const meshes = [
-        ...model.parts.map((p) => addInstanced(p.geometry, p.material, mats, { colors: p.tint ? colors : undefined, castShadow: !!p.shadow, parent })),
-        addInstanced(model.head, headlightMaterial, mats, { parent }),
-        addInstanced(model.tail, taillightMaterial, mats, { parent }),
-      ];
-      for (const m of meshes) {
-        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        m.frustumCulled = false; // cars move, so the cached bounds would go stale
-      }
-      return meshes;
+      const n = perType[t].length;
+      if (!n) return null;
+      const colors = perType[t].map(() => (k === 'bus' ? new THREE.Color(rand() < 0.5 ? '#c8372d' : '#2f6fb3') : carColor(rand)));
+      const make = (parts, count = 0) =>
+        parts.map((p) => {
+          const m = new THREE.InstancedMesh(p.geometry, p.material, n);
+          if (p.tint) m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
+          m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          m.castShadow = !!p.shadow;
+          m.frustumCulled = false; // cars move, so cached bounds would go stale
+          m.count = count;
+          parent.add(m);
+          return m;
+        });
+      return {
+        colors,
+        n,
+        near: make(model.near),
+        far: make(model.far),
+        lights: make([{ geometry: model.head, material: headlightMaterial }, { geometry: model.tail, material: taillightMaterial }], n),
+      };
     });
 
+    const counts = sets.map(() => [0, 0]);
     function update(delta, now) {
       sim.step(delta, now);
+      const cam = camera.position;
+      const reach = LOD_NEAR * LOD_NEAR - cam.y * cam.y;
+      for (const c of counts) c[0] = c[1] = 0;
       for (const car of sim.cars) {
+        const set = sets[car.type];
+        const c = counts[car.type];
         tmpMatrix.makeRotationY(car.heading).setPosition(car.x, car.y + 0.05, car.z);
-        for (const m of sets[car.type]) m.setMatrixAt(car.slot, tmpMatrix);
+        const dx = car.x - cam.x;
+        const dz = car.z - cam.z;
+        const near = dx * dx + dz * dz < reach;
+        const idx = near ? c[0]++ : c[1]++;
+        for (const m of near ? set.near : set.far) {
+          tmpMatrix.toArray(m.instanceMatrix.array, idx * 16);
+          if (m.instanceColor) set.colors[car.slot].toArray(m.instanceColor.array, idx * 3);
+        }
+        for (const m of set.lights) tmpMatrix.toArray(m.instanceMatrix.array, car.slot * 16);
       }
-      for (const set of sets) for (const m of set) m.instanceMatrix.needsUpdate = true;
+      sets.forEach((set, t) => {
+        if (!set) return;
+        const flag = (m, count) => {
+          m.count = count;
+          m.instanceMatrix.needsUpdate = true;
+          if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        };
+        for (const m of set.near) flag(m, counts[t][0]);
+        for (const m of set.far) flag(m, counts[t][1]);
+        for (const m of set.lights) flag(m, set.n);
+      });
     }
     update(0, 0);
     return { sim, update };
@@ -1901,28 +2190,21 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   function createParkedCars() {
     const mix = vehicleMix(PARKED_MIX, [['sedan', 60], ['suv', 28], ['van', 12]]);
     const totalWeight = mix.reduce((sum, [, w]) => sum + w, 0);
-    const byType = {};
-    const colors = {};
+    const lod = createLod(mix.map(([name]) => vehicleKind(name)));
     return {
       add(x, y, z, heading, rand) {
         let r = rand() * totalWeight;
-        let k = mix[mix.length - 1][0];
-        for (const [name, w] of mix) {
-          if ((r -= w) < 0) {
-            k = name;
+        let v = mix.length - 1;
+        for (let i = 0; i < mix.length; i++) {
+          if ((r -= mix[i][1]) < 0) {
+            v = i;
             break;
           }
         }
-        (byType[k] ||= []).push(placeMatrix(x, y, z, 1, 1, 1, heading));
-        (colors[k] ||= []).push(carColor(rand));
+        lod.add(v, placeMatrix(x, y, z, 1, 1, 1, heading), carColor(rand));
       },
       flush(parent) {
-        for (const k of Object.keys(byType)) {
-          const model = vehicleKind(k);
-          for (const p of model.parts) {
-            addInstanced(p.geometry, p.material, byType[k], { colors: p.tint ? colors[k] : undefined, castShadow: !!p.shadow, parent });
-          }
-        }
+        lod.flush(parent);
       },
     };
   }
@@ -1937,7 +2219,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const w = b.width + SIDEWALK * 1.1;
       const d = b.depth + SIDEWALK * 1.1;
       const lap = 2 * (w + d);
-      const n = Math.min(6, Math.floor(lap / 28 + rand() * 1.5));
+      const n = Math.min(12, Math.floor(lap / 14 + rand() * 2));
       for (let i = 0; i < n && walkers.length < MAX_PEOPLE; i++) {
         walkers.push({ block: b, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
       }
@@ -2391,6 +2673,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     updateDepthAndFog();
 
     if (city) {
+      for (const lod of city.lods) lod.update(camera.position, now);
       const grown = now - growStart > (city.growSpread || 1) + 0.3 + GROW_DURATION;
       if (grown) {
         city.lateGroup.visible = true;
@@ -2428,10 +2711,18 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   return {
     setCity,
     /** Resolves once the detailed models have loaded (or failed to). */
-    ready: carsReady,
+    ready: assetsReady,
     // Point the camera somewhere by hand (used for screenshots and debugging).
     look(x, y, z, radius, polarDeg, azimuthDeg) {
       flyTo({ target: new THREE.Vector3(x, y, z), radius, polar: THREE.MathUtils.degToRad(polarDeg), azimuth: THREE.MathUtils.degToRad(azimuthDeg) }, 0);
+    },
+    // Draw calls, triangles and level-of-detail item counts, for tuning.
+    stats() {
+      return {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        lodItems: currentLods.map((l) => l.sets.reduce((n, set) => n + (set ? set.n : 0), 0)),
+      };
     },
     frameCity(animated = true) {
       if (!city) return;
@@ -2717,4 +3008,123 @@ function createGlowTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
+}
+
+// --- Materials for the downloaded models ---------------------------------------
+
+/** Vertex-coloured trees; the instance colour tints only the foliage (aLeaf = 1). */
+function createTreeMaterial() {
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aLeaf;')
+      .replace(
+        '#include <color_vertex>',
+        `vColor = vec3(1.0);
+        #ifdef USE_COLOR
+          vColor *= color;
+        #endif
+        #ifdef USE_INSTANCING_COLOR
+          vColor *= mix(vec3(1.0), instanceColor.xyz, aLeaf);
+        #endif`
+      );
+  };
+  material.customProgramCacheKey = () => 'codecity-tree-v1';
+  return material;
+}
+
+// Shared by both house materials, so a house keeps its colours near and far.
+const HOUSE_GLSL = `
+  varying vec2 vHouseId;
+  varying vec3 vHouseWorld;
+  varying float vHouseLocalY;
+  float houseHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+  vec3 houseWall(float h) {
+    return h < 0.18 ? vec3(0.92, 0.89, 0.83) : h < 0.34 ? vec3(0.83, 0.74, 0.6) : h < 0.48 ? vec3(0.7, 0.78, 0.84)
+      : h < 0.62 ? vec3(0.86, 0.75, 0.66) : h < 0.76 ? vec3(0.74, 0.66, 0.56) : h < 0.88 ? vec3(0.8, 0.84, 0.74) : vec3(0.95, 0.95, 0.95);
+  }
+  vec3 houseRoof(float h) {
+    return h < 0.24 ? vec3(0.42, 0.16, 0.12) : h < 0.46 ? vec3(0.2, 0.22, 0.26) : h < 0.64 ? vec3(0.34, 0.25, 0.19)
+      : h < 0.8 ? vec3(0.17, 0.25, 0.34) : vec3(0.27, 0.3, 0.22);
+  }`;
+const HOUSE_VERTEX = `
+  #ifdef USE_INSTANCING
+    vHouseId = instanceMatrix[3].xz;
+    vHouseWorld = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+  #else
+    vHouseId = vec2(0.0);
+    vHouseWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  #endif
+  vHouseLocalY = transformed.y;`;
+
+/**
+ * The suburban kit's houses all have white walls and green roofs: recolour
+ * walls and roofs per house (from its position), and light some windows
+ * (the kit's blue glass) warmly at night.
+ */
+function createHouseMaterial(base) {
+  const material = base.clone();
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${HOUSE_VERTEX}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 kit = diffuseColor.rgb;
+        float lum = dot(kit, vec3(0.3, 0.59, 0.11));
+        // Green up high is roof (green down low is a bush, left alone).
+        // The kit's texture is in columns: walls at u≈0.47, glass at u≈0.72;
+        // green (from the grey/green column) is roof when it is up high.
+        float roofMask = step(0.2, kit.g - max(kit.r, kit.b)) * step(0.35, vHouseLocalY);
+        float glassMask = step(0.66, vMapUv.x) * step(vMapUv.x, 0.78);
+        float wallMask = step(0.41, vMapUv.x) * step(vMapUv.x, 0.53);
+        diffuseColor.rgb = mix(diffuseColor.rgb, houseRoof(houseHash(vHouseId)) * (0.5 + lum * 0.8), roofMask);
+        diffuseColor.rgb = mix(diffuseColor.rgb, houseWall(houseHash(vHouseId + 3.7)) * min(1.0, lum * 1.1), wallMask);
+        // Lit windows: some houses are home, and in those, some rooms are lit.
+        vec2 room = floor(vHouseWorld.xz * 0.7) + floor(vHouseWorld.y * 0.6) * 7.0;
+        float homeLit = glassMask * step(0.3, houseHash(vHouseId + 9.1)) * step(0.42, houseHash(room + vHouseId));
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.35, glassMask);`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += vec3(1.0, 0.6, 0.28) * homeLit * 0.95;`
+      );
+  };
+  material.customProgramCacheKey = () => 'codecity-house-v1';
+  return material;
+}
+
+/** Far-away houses: walls and roof in the same colours, a few lit windows. */
+function createHouseFarMaterial() {
+  const material = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nattribute float aRoof;\nvarying float vRoof;`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${HOUSE_VERTEX}\nvRoof = aRoof;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nvarying float vRoof;`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        diffuseColor.rgb = mix(houseWall(houseHash(vHouseId + 3.7)) * 0.85, houseRoof(houseHash(vHouseId)) * 0.8, vRoof);
+        float along = vHouseWorld.x + vHouseWorld.z;
+        float wx = fract(along * 0.55);
+        float wy = fract(vHouseWorld.y * 0.62);
+        float pane = step(0.3, wx) * step(wx, 0.7) * step(0.35, wy) * step(wy, 0.75) * (1.0 - vRoof) * step(0.5, vHouseWorld.y);
+        vec2 room = floor(vec2(along * 0.55, vHouseWorld.y * 0.62));
+        float farLit = pane * step(0.3, houseHash(vHouseId + 9.1)) * step(0.45, houseHash(room + vHouseId));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.1, 0.14), pane * (1.0 - farLit));`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += vec3(1.0, 0.7, 0.4) * farLit * 1.15;`
+      );
+  };
+  material.customProgramCacheKey = () => 'codecity-house-far-v1';
+  return material;
 }

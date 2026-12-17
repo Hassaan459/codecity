@@ -52,19 +52,6 @@ const BLOCK_GAPS = [LOCAL_STREET, LOCAL_STREET];
 const MAX_BLOCK_DEPTH = 2;
 const MIN_BLOCK_FILES = 4; // smaller subfolders merge into their parent block
 
-// Real cities are a patchwork of grids: each quarter was laid out on its
-// own, along an old road, a river or a coast, so neighbouring grids meet at
-// an angle along a seam. Each district (and each big part of a very big one)
-// turns by its own angle, keeping straight streets and upright buildings,
-// gets a street all round it and links to the streets outside; the wedges
-// left at the seams are green.
-const TURN_MAX = 0.36; // radians (about 20 degrees), for small districts
-const TURN_SPAN = 80; // bigger areas turn less: atan(span / size)
-const TURN_STRAIGHT_CHANCE = 0.2;
-const TURN_MIN_FILES = 8;
-const TURN_PART_FILES = 150; // parts of a district this big turn on their own
-const RING_MARGIN = 1;
-
 // Tall buildings become stepped towers.
 const TIER_MIN_HEIGHT = 15;
 
@@ -553,7 +540,8 @@ function gridMetrics(files, rand) {
   const n = files.length;
   const shape = 0.6 + rand() * 1.1; // < 1 tall and narrow, > 1 long and wide
   const cols = Math.max(1, Math.min(n, Math.ceil(Math.sqrt(n * shape))));
-  const rows = Math.max(1, Math.ceil(n / cols));
+  // Bigger districts get spare lots, so a block or two can be a square.
+  const rows = Math.max(1, Math.ceil((n >= 20 ? n * 1.08 : n) / cols));
   const largest = files.reduce((max, f) => Math.max(max, f.size || 0), 0);
   const cell = computeBuildingFootprint(largest) + BUILDING_GAP;
 
@@ -625,31 +613,8 @@ function gridMetrics(files, rand) {
   return { cols, rows, bands, w: width, d: z };
 }
 
-/**
- * Sizes a block, then decides whether it turns: districts mostly do, and so
- * do very big parts of a district. A turned block keeps its own size in
- * `inner` and takes the box its turned self (plus ring street) needs.
- */
-function sizeBlock(block, rand) {
-  sizeBlockInner(block, rand);
-  const straight = rand() < TURN_STRAIGHT_CHANCE;
-  const amount = 0.35 + 0.65 * rand();
-  const sign = rand() < 0.5 ? -1 : 1;
-  const files = allFiles(block).length;
-  const size = Math.max(block.w, block.d);
-  const eligible = block.depth === 1 ? files >= TURN_MIN_FILES : files >= TURN_PART_FILES;
-  if (straight || !eligible || size < 22) return;
-  const angle = sign * amount * Math.min(TURN_MAX, Math.atan(TURN_SPAN / size));
-  const pad = LOCAL_STREET + RING_MARGIN;
-  const c = Math.abs(Math.cos(angle));
-  const sn = Math.abs(Math.sin(angle));
-  block.turn = { angle, w: block.w, d: block.d };
-  block.w = (block.turn.w + pad * 2) * c + (block.turn.d + pad * 2) * sn;
-  block.d = (block.turn.w + pad * 2) * sn + (block.turn.d + pad * 2) * c;
-}
-
 /** Bottom-up: sizes each block to fit its loose-file grid plus child blocks. */
-function sizeBlockInner(block, rand) {
+function sizeBlock(block, rand) {
   const items = [];
   if (block.files.length) {
     block.grid = gridMetrics(block.files, rand);
@@ -738,10 +703,6 @@ function shelfPack(items, gap) {
  * downtown lies the other way; its heavy end always faces downtown.
  */
 function placeBlock(block, x, y, anchor, ctx) {
-  if (block.turn) {
-    placeTurned(block, x, y, anchor, ctx);
-    return;
-  }
   const flipX = anchor.x > x + block.w / 2;
   const flipZ = anchor.z > y + block.d / 2;
   for (const item of block.items) {
@@ -785,110 +746,6 @@ function placeBlock(block, x, y, anchor, ctx) {
 }
 
 /**
- * Places a turned block in its box at (x, y): laid out straight in its own
- * frame, then turned by its angle about the box centre, with a ring street
- * round it, links out to the streets beyond, and trees on the green wedges
- * at the corners. Turned rects keep their size, move their centre and add
- * the angle to their `heading`.
- */
-function placeTurned(block, x, y, anchor, ctx) {
-  const { angle } = block.turn;
-  const g = { w: block.turn.w, d: block.turn.d };
-  const item = { w: block.w, d: block.d };
-  const { rand } = ctx;
-  const cx = x + item.w / 2;
-  const cz = y + item.d / 2;
-  const c = Math.cos(angle);
-  const sn = Math.sin(angle);
-  // Grid-local (0..w, 0..d) to world, and back. Same turn as a heading of
-  // `angle` in scene.js: local +x goes to (cos, -sin).
-  const toWorld = (lx, lz) => {
-    const u = lx - g.w / 2;
-    const v = lz - g.d / 2;
-    return [cx + u * c + v * sn, cz - u * sn + v * c];
-  };
-  const toLocal = (wx, wz) => {
-    const dx = wx - cx;
-    const dz = wz - cz;
-    return [g.w / 2 + dx * c - dz * sn, g.d / 2 + dx * sn + dz * c];
-  };
-
-  const [ax, az] = toLocal(anchor.x, anchor.z);
-  const local = { ...ctx, buildings: [], cityBlocks: [], streets: [], pockets: [], trees: [] };
-  placeBlock({ ...block, turn: null, w: g.w, d: g.d }, 0, 0, { x: ax, z: az }, local);
-
-  const move = (r) => {
-    const [wx, wz] = toWorld(r.x + r.width / 2, r.y + r.depth / 2);
-    return { ...r, x: wx - r.width / 2, y: wz - r.depth / 2, heading: (r.heading || 0) + angle };
-  };
-  for (const b of local.buildings) ctx.buildings.push(move(b));
-  for (const b of local.cityBlocks) ctx.cityBlocks.push(move(b));
-  for (const p of local.pockets) ctx.pockets.push(move(p));
-  for (const t of local.trees) {
-    const [wx, wz] = toWorld(t.x, t.z);
-    ctx.trees.push({ ...t, x: wx, z: wz });
-  }
-  for (const [x1, z1, x2, z2, o] of local.streets) ctx.streets.push([...toWorld(x1, z1), ...toWorld(x2, z2), o]);
-
-  // The ring street, half a street out from the blocks.
-  const h = LOCAL_STREET / 2;
-  const ring = [[-h, -h], [g.w + h, -h], [g.w + h, g.d + h], [-h, g.d + h]].map(([lx, lz]) => toWorld(lx, lz));
-  ring.forEach((a, i) => {
-    const b = ring[(i + 1) % 4];
-    ctx.streets.push([a[0], a[1], b[0], b[1], LOCAL_OPTS]);
-  });
-
-  // Links out: carry some of the grid's own streets on across the seam
-  // (scene.js extends each link straight on until it meets a street).
-  const sides = [[], [], [], []]; // top, right, bottom, left: positions along the side
-  const near = (a, b) => Math.abs(a - b) < 0.5;
-  for (const [x1, z1, x2, z2] of local.streets) {
-    for (const [px, pz] of [[x1, z1], [x2, z2]]) {
-      if (near(pz, 0)) sides[0].push(px);
-      else if (near(px, g.w)) sides[1].push(pz);
-      else if (near(pz, g.d)) sides[2].push(px);
-      else if (near(px, 0)) sides[3].push(pz);
-    }
-  }
-  const links = [];
-  sides.forEach((list, side) => {
-    const length = side % 2 === 0 ? g.w : g.d;
-    let picks = [...new Set(list.map((v) => Math.round(v * 2) / 2))].filter((v) => v > 2 && v < length - 2);
-    if (!picks.length) picks = [length / 2];
-    // Every street on short sides; about every other one on long sides.
-    picks = picks.filter((_, i) => picks.length <= 2 || i % 2 === 0 || rand() < 0.3);
-    for (const t of picks) {
-      const [px, pz, ox, oz] =
-        side === 0 ? [t, -h, 0, -1] : side === 1 ? [g.w + h, t, 1, 0] : side === 2 ? [t, g.d + h, 0, 1] : [-h, t, -1, 0];
-      const a = toWorld(px, pz);
-      const b = toWorld(px + ox * 1.5, pz + oz * 1.5);
-      ctx.streets.push([a[0], a[1], b[0], b[1], { ...LOCAL_OPTS, reach: 90 }]);
-      links.push({ x: a[0], z: a[1], ux: b[0] - a[0], uz: b[1] - a[1] });
-    }
-  });
-
-  // Trees on the green wedges between the turned grid and its box.
-  const pad = h * 2 + 1;
-  const count = Math.round((item.w * item.d - (g.w + pad * 2) * (g.d + pad * 2)) / 26);
-  for (let i = 0; i < count * 2 && i < 600; i++) {
-    const wx = x + 1.5 + rand() * (item.w - 3);
-    const wz = y + 1.5 + rand() * (item.d - 3);
-    const [lx, lz] = toLocal(wx, wz);
-    if (lx > -pad && lx < g.w + pad && lz > -pad && lz < g.d + pad) continue;
-    // Keep clear of the link roads crossing the wedge.
-    const onLink = links.some((l) => {
-      const len = Math.hypot(l.ux, l.uz) || 1;
-      const ux = l.ux / len;
-      const uz = l.uz / len;
-      const along = (wx - l.x) * ux + (wz - l.z) * uz;
-      return along > -2 && Math.abs((wx - l.x) * uz - (wz - l.z) * ux) < 6.5;
-    });
-    if (onLink) continue;
-    ctx.trees.push({ x: wx, z: wz, s: 0.6 + rand() * 0.6 });
-  }
-}
-
-/**
  * Fills a neighbourhood grid with buildings, tallest in the lots closest to
  * downtown. Buildings stand at the front of their lot, facing the street,
  * leaving yards and courtyards behind; it also records the grid's blocks and
@@ -897,11 +754,14 @@ function placeTurned(block, x, y, anchor, ctx) {
 function layoutGrid(files, grid, x, y, anchor, ctx) {
   const { rand } = ctx;
   const cells = [];
+  const segs = [];
   grid.bands.forEach((band, b) => {
     const top = y + band.z;
     const before = b > 0 ? grid.bands[b - 1].gapAfter : 0;
     band.segments.forEach((seg, s) => {
       ctx.cityBlocks.push({ x: x + seg.x, y: top, width: seg.w, depth: band.depth });
+      const segId = segs.length;
+      segs.push({ x: x + seg.x, y: top, w: seg.w, d: band.depth, count: 0 });
       // A cross street after every block but the last in the band.
       if (s < band.segments.length - 1) {
         const sx = x + seg.x + seg.w + LOCAL_STREET / 2;
@@ -914,7 +774,8 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
         const front = band.count === 1 ? (rand() < 0.5 ? -1 : 1) : r === 0 ? -1 : r === band.count - 1 ? 1 : 0;
         for (const lot of lots) {
           const cx = x + lot.x;
-          cells.push({ cx, cz: rz, cw: lot.w, cd: depth, front, dist: Math.hypot(cx + lot.w / 2 - anchor.x, rz + depth / 2 - anchor.z) });
+          cells.push({ cx, cz: rz, cw: lot.w, cd: depth, front, seg: segId, dist: Math.hypot(cx + lot.w / 2 - anchor.x, rz + depth / 2 - anchor.z) });
+          segs[segId].count += 1;
         }
         rz += depth;
       });
@@ -924,6 +785,32 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
       ctx.streets.push([x, sz, x + grid.w, sz, band.avenue ? AVENUE_OPTS : LOCAL_OPTS]);
     }
   });
+
+  // Squares: whole blocks left free of buildings, wherever the spare lots
+  // allow (never the most central block), planted as small parks.
+  let spare = cells.length - files.length;
+  if (segs.length > 3) {
+    const nearest = cells.reduce((best, c) => (c.dist < best.dist ? c : best), cells[0]).seg;
+    const order = segs.map((_, i) => i).filter((i) => i !== nearest);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    const squares = new Set();
+    const most = Math.max(1, Math.round(segs.length / 10));
+    for (const i of order) {
+      if (squares.size >= most) break;
+      if (segs[i].count <= spare && rand() < 0.6) {
+        squares.add(i);
+        spare -= segs[i].count;
+        const sq = segs[i];
+        ctx.pockets.push({ x: sq.x + 0.4, y: sq.y + 0.4, width: sq.w - 0.8, depth: sq.d - 0.8, level: 0, square: true });
+      }
+    }
+    if (squares.size) {
+      for (let i = cells.length - 1; i >= 0; i--) if (squares.has(cells[i].seg)) cells.splice(i, 1);
+    }
+  }
 
   cells.sort((a, b) => a.dist - b.dist);
   const ordered = [...files].sort((a, b) => (b.size || 0) - (a.size || 0));
@@ -936,8 +823,8 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
     const t = (computeBuildingFootprint(fileSize) - MIN_BUILDING_SIZE) / (MAX_BUILDING_SIZE - MIN_BUILDING_SIZE);
     // Wide along the street (frontages nearly touch, like a real street
     // wall), less deep, so yards open up behind.
-    const width = Math.max(roomX * Math.min(0.97, 0.78 + 0.17 * t + rand() * 0.06), 0.3);
-    const depth = Math.max(roomZ * Math.min(0.95, 0.58 + 0.3 * t + rand() * 0.12), 0.3);
+    const width = Math.max(roomX * Math.min(0.97, 0.7 + 0.17 * t + rand() * 0.18), 0.3);
+    const depth = Math.max(roomZ * Math.min(0.95, 0.5 + 0.3 * t + rand() * 0.25), 0.3);
     const setback = BUILDING_GAP / 2 + rand() * Math.min(0.6, (roomZ - depth) * 0.3);
     const bx = cx + cw / 2 - width / 2 + (roomX - width) * (rand() - 0.5) * 0.5;
     const by = front < 0 ? cz + setback : front > 0 ? cz + cd - setback - depth : cz + cd / 2 - depth / 2;
