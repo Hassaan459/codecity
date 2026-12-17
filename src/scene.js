@@ -462,7 +462,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const hydrantMaterial = new THREE.MeshStandardMaterial({ color: '#c23a2b', roughness: 0.5, metalness: 0.2 });
   const parapetMaterial = new THREE.MeshStandardMaterial({ roughness: 0.75 });
   const pathMaterial = new THREE.MeshStandardMaterial({ color: '#6c6a63', roughness: 0.95 });
-  const sandMaterial = new THREE.MeshStandardMaterial({ color: '#6f6656', roughness: 1 });
+  // Islands get the water's own depth offset, so the water (pulled towards
+  // the camera to beat the ground under it) can't swallow them at low angles.
+  const islandOffset = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
+  const sandMaterial = new THREE.MeshStandardMaterial({ color: '#6f6656', roughness: 1, ...islandOffset });
+  const islandGrassMaterial = new THREE.MeshStandardMaterial({ color: PARK_COLOR, roughness: 1, ...islandOffset });
   const woodMaterial = new THREE.MeshStandardMaterial({ color: '#6b4a32', roughness: 0.85 });
   const antennaMaterial = new THREE.MeshStandardMaterial({ color: '#59606e', roughness: 0.5, metalness: 0.6 });
   const beaconMaterial = new THREE.MeshBasicMaterial({ color: '#ff2a2a' });
@@ -1168,14 +1172,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         }
         return pts;
       };
-      addPrism(outline(1), 0, WATER_LEVEL + 0.15, sandMaterial);
-      addPrism(outline(0.8), 0, WATER_LEVEL + 0.35, parkMaterial);
+      addPrism(outline(1), 0, WATER_LEVEL + 0.45, sandMaterial);
+      addPrism(outline(0.8), 0, WATER_LEVEL + 0.8, islandGrassMaterial);
       const count = Math.round((isl.len * isl.wid) / 22);
       for (let i = 0; i < count; i++) {
         const ang = islandRand() * Math.PI * 2;
         const rr = Math.sqrt(islandRand()) * 0.62;
         const [x, z] = at(isl.c + Math.sin(ang) * (isl.wid / 2) * rr, isl.a + Math.cos(ang) * (isl.len / 2) * rr);
-        trees.add(x, WATER_LEVEL + 0.35, z, 0.7 + islandRand() * 0.6, islandRand);
+        trees.add(x, WATER_LEVEL + 0.8, z, 0.7 + islandRand() * 0.6, islandRand);
       }
     }
 
