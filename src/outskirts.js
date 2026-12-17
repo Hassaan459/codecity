@@ -1,7 +1,8 @@
 /**
  * The land around the city: a river along one side with a bridge across it,
- * and low-rise suburbs (houses, trees, quiet streets) that thin out into the
- * distance. Pure data, seeded per repo, like layout.js; scene.js draws it.
+ * and suburbs laid out like real subdivisions: winding collector roads,
+ * residential streets and cul-de-sacs, houses facing their streets, and
+ * woods in between. Pure data, seeded per repo, like layout.js; scene.js draws it.
  *
  * Coordinates match layout.js: x across, z (layout y) down, the city's plots
  * spanning bounds.minX..maxX by bounds.minZ..maxZ, with the ring road centred
@@ -13,12 +14,7 @@ import { mulberry32, hashString } from './utils.js';
 
 const HALF = DISTRICT_GAP / 2;
 const RIVER_SETBACK = 13; // from the plots' edge to the near bank
-const RING_SPACING = 30; // between the suburbs' concentric roads
-const CROSS_SPACING = 64; // between roads running out from the city
-const STREET_CLEAR = 4.6; // houses keep this far from a street's centre line
-const HOUSE_CELL = 8.5;
-const MAX_HOUSES = 12000;
-const MAX_TREES = 3500;
+const MAX_TREES = 6000;
 const BRIDGE_WIDTH = 10;
 const BRIDGE_DECK = 0.7; // height of the bridge's road surface
 
@@ -27,9 +23,12 @@ const BRIDGE_DECK = 0.7; // height of the bridge's road surface
  *   river: {axis: 'x'|'z', sign: 1|-1, near: number, far: number, samples: Array<{a:number, near:number, far:number}>,
  *           islands: Array<{a:number, c:number, len:number, wid:number, seed:number}>} | null,
  *   bridge: {x1:number, z1:number, x2:number, z2:number, width:number, deck:number, waterFrom:number, waterTo:number} | null,
- *   streets: Array<[number, number, number, number, {lamps:number, dashes:boolean, cars:boolean, elev?:number}]>,
- *   houses: Array<{x:number, z:number, w:number, d:number, h:number, turn:boolean, tone:number, lit:number}>,
+ *   streets: Array<{x1, z1, x2, z2, width, kind, lamps, dashes, elev?, reach?}>,
+ *   houses: Array<{x, z, heading, w, d, h, kind, roof, tone, roofTone, garage, setback,
+ *                  lotW, lotD, fence, pool, car, lit, seed}>,
+ *     heading turns the house so its local +z faces the street.
  *   trees: Array<{x:number, z:number, s:number}>,
+ *   culs: Array<{x, z, ux, uz}>  cul-de-sac ends and the way the street ran into them,
  *   reach: number
  * }}
  */
@@ -42,8 +41,7 @@ export function planOutskirts(bounds, anchor, seed) {
   const reach = Math.min(320, Math.max(80, radius * 0.85)); // how far the suburbs spread
 
   const streets = [];
-  const quiet = { lamps: 52, dashes: false, cars: false };
-  const busy = { lamps: 15, dashes: true, cars: true };
+  const busy = { width: DISTRICT_GAP, lamps: 15, dashes: true, kind: 'arterial' };
 
   // --- River -------------------------------------------------------------------
   // On one side of the city; that side is picked per repo.
@@ -118,7 +116,7 @@ export function planOutskirts(bounds, anchor, seed) {
   const seg = (a1, c1, a2, c2, opts) => {
     const [x1, z1] = pt(Math.min(a1, a2), Math.min(c1, c2));
     const [x2, z2] = pt(Math.max(a1, a2), Math.max(c1, c2));
-    streets.push([x1, z1, x2, z2, opts]);
+    streets.push({ x1, z1, x2, z2, ...opts });
   };
 
   // --- Bridge ------------------------------------------------------------------
@@ -130,7 +128,7 @@ export function planOutskirts(bounds, anchor, seed) {
   const cityAlongMax = axis === 'x' ? maxZ : maxX;
   const downtownAlong = axis === 'x' ? anchor.z : anchor.x;
   const bridgeAt = Math.min(cityAlongMax - 6, Math.max(cityAlongMin + 6, downtownAlong));
-  const deckOpts = { ...busy, elev: BRIDGE_DECK };
+  const deckOpts = { ...busy, width: BRIDGE_WIDTH, elev: BRIDGE_DECK };
   const bridgeNear = nearAt(bridgeAt);
   const bridgeFar = farAt(bridgeAt);
   seg(bridgeAt, ringLine, bridgeAt, farRoad, deckOpts);
@@ -147,52 +145,94 @@ export function planOutskirts(bounds, anchor, seed) {
     waterTo: Math.max(bridgeNear, bridgeFar),
   };
 
-  // Far bank: a lit road along the water, then quieter parallel roads and
-  // cross streets.
+  // Far bank: a lit road along the water.
   seg(alongMin, farRoad, alongMax, farRoad, busy);
-  const farDepth = reach * 0.75;
-  for (let o = RING_SPACING; o <= farDepth; o += RING_SPACING * (0.7 + rand() * 0.6)) {
-    seg(alongMin + o * 0.5, farRoad + sign * o, alongMax - o * 0.5, farRoad + sign * o, quiet);
-  }
-  for (let a = alongMin + CROSS_SPACING * 0.5; a < alongMax; a += CROSS_SPACING * (0.8 + rand() * 0.4)) {
-    seg(a, farRoad, a, farRoad + sign * farDepth, quiet);
-  }
 
-  // --- Near-side suburbs ---------------------------------------------------------
-  // Concentric rectangles of road around the city (cut off at the river), plus
-  // roads running straight out from the ring road on the three dry sides.
-  const clipToBank = (x1, z1, x2, z2) => {
-    // Trims an axis-aligned segment so it stops short of the near bank.
-    const limit = near - sign * 4;
-    if (axis === 'x') {
-      if (sign > 0) x2 = Math.min(x2, limit);
-      else x1 = Math.max(x1, limit);
-    } else if (sign > 0) z2 = Math.min(z2, limit);
-    else z1 = Math.max(z1, limit);
-    return x2 - x1 > 1 || z2 - z1 > 1 ? [x1, z1, x2, z2] : null;
+  // --- Suburbs ---------------------------------------------------------------------
+  // Laid out the way real subdivisions are: collector roads wind out from
+  // the city, residential streets branch off them (some looping on, most
+  // ending in a cul-de-sac), and every house sits on a lot facing its street.
+  // Pockets of woodland fill what's left.
+  const outside = (x, z) => Math.max(minX - x, x - maxX, minZ - z, z - maxZ, 0);
+  const wet = (x, z, margin) => {
+    const { t, w } = riverT(x, z);
+    return t > -margin && t < w + margin;
   };
-  const pushClipped = (x1, z1, x2, z2, opts) => {
-    const s = clipToBank(x1, z1, x2, z2);
-    if (s) streets.push([...s, opts]);
-  };
+  const farSide = (x, z) => riverT(x, z).t >= riverT(x, z).w;
+  const limit = (x, z) => (farSide(x, z) ? riverT(x, z).t - riverT(x, z).w : outside(x, z));
 
-  for (let o = HALF + RING_SPACING * (0.8 + rand() * 0.4); o <= reach; o += RING_SPACING * (0.7 + rand() * 0.6)) {
-    const x1 = minX - o;
-    const x2 = maxX + o;
-    const z1 = minZ - o;
-    const z2 = maxZ + o;
-    const sides = [
-      ['z', -1, [x1, z1, x2, z1]],
-      ['z', 1, [x1, z2, x2, z2]],
-      ['x', -1, [x1, z1, x1, z2]],
-      ['x', 1, [x2, z1, x2, z2]],
-    ];
-    for (const [ax, sg, s] of sides) {
-      if (ax === axis && sg === sign) continue; // under the river
-      pushClipped(...s, quiet);
+  const roads = []; // every suburb road piece, for spacing checks
+  const addRoad = (x1, z1, x2, z2, opts) => {
+    const r = { x1, z1, x2, z2, ...opts };
+    roads.push(r);
+    streets.push(r);
+    return r;
+  };
+  // The ring road and the far-bank road count as roads to keep clear of.
+  const ringPts = [
+    [minX - HALF, minZ - HALF],
+    [maxX + HALF, minZ - HALF],
+    [maxX + HALF, maxZ + HALF],
+    [minX - HALF, maxZ + HALF],
+  ];
+  ringPts.forEach((p, i) => {
+    const q = ringPts[(i + 1) % 4];
+    roads.push({ x1: p[0], z1: p[1], x2: q[0], z2: q[1], width: DISTRICT_GAP, ring: true });
+  });
+  roads.push({ ...streets[streets.length - 1], ring: true });
+
+  // A road piece is buildable if it stays dry, clear of the city, and at
+  // least `gap` from every other road except the one it grows from.
+  const pieceOk = (x1, z1, x2, z2, gap, chain, parentChain, first) => {
+    for (let k = 1; k <= 4; k++) {
+      const x = x1 + ((x2 - x1) * k) / 4;
+      const z = z1 + ((z2 - z1) * k) / 4;
+      if (wet(x, z, 7) || outside(x, z) < HALF + 2 || limit(x, z) > reach * 1.05) return false;
     }
-  }
+    const probe = { x1, z1, x2, z2 };
+    for (const r of roads) {
+      // Its own earlier pieces don't count; the road it branches off only
+      // needs a little room (none at the junction itself).
+      if (r.chain === chain || (first && distToSeg(x1, z1, r) < 1)) continue;
+      const need = r.chain !== undefined && r.chain === parentChain ? (first ? 0 : 12) : gap;
+      if (need && segDist(probe, r) < need) return false;
+    }
+    return true;
+  };
+  let chains = 0;
 
+  const collector = { width: 10, lamps: 26, dashes: true, kind: 'collector', reach: 14 };
+  const local = { width: 7, lamps: 34, dashes: false, kind: 'local', reach: 10 };
+  const culs = []; // cul-de-sac ends {x, z, ux, uz}
+
+  /** Grows a winding road from (x, z) heading `dir`, in straight pieces. */
+  const grow = (x, z, dir, opts, { pieces, len, wander, gap, maxTurn = 0.6, baseDir = dir, parentChain }) => {
+    const made = [];
+    const chain = chains++;
+    for (let i = 0; i < pieces; i++) {
+      const l = len[0] + rand() * (len[1] - len[0]);
+      let d = dir + (rand() - 0.5) * 2 * wander;
+      d = baseDir + Math.max(-maxTurn, Math.min(maxTurn, d - baseDir));
+      const nx = x + Math.cos(d) * l;
+      const nz = z + Math.sin(d) * l;
+      if (!pieceOk(x, z, nx, nz, gap, chain, parentChain, i === 0)) {
+        // Try a shorter piece before giving up.
+        const sx = x + Math.cos(d) * l * 0.5;
+        const sz = z + Math.sin(d) * l * 0.5;
+        if (l * 0.5 > 10 && pieceOk(x, z, sx, sz, gap, chain, parentChain, i === 0)) made.push(addRoad(x, z, sx, sz, { ...opts, chain }));
+        break;
+      }
+      made.push(addRoad(x, z, nx, nz, { ...opts, chain }));
+      x = nx;
+      z = nz;
+      dir = d;
+    }
+    return made;
+  };
+
+  // Collectors: out from the ring road (and the far-bank road) at seeded
+  // intervals, plus one off each corner, wandering as they go.
+  const collectors = [];
   const dry = [
     ['z', -1],
     ['z', 1],
@@ -202,86 +242,290 @@ export function planOutskirts(bounds, anchor, seed) {
   for (const [ax, sg] of dry) {
     const from = ax === 'x' ? minZ : minX;
     const to = ax === 'x' ? maxZ : maxX;
-    const out = ax === 'x' ? (sg > 0 ? maxX : minX) : sg > 0 ? maxZ : minZ;
-    const c1 = out + sg * HALF;
-    const c2 = out + sg * reach;
-    for (let a = from + CROSS_SPACING * 0.4; a < to; a += CROSS_SPACING * (0.8 + rand() * 0.4)) {
-      if (ax === 'x') pushClipped(Math.min(c1, c2), a, Math.max(c1, c2), a, quiet);
-      else pushClipped(a, Math.min(c1, c2), a, Math.max(c1, c2), quiet);
+    const line = (ax === 'x' ? (sg > 0 ? maxX : minX) : sg > 0 ? maxZ : minZ) + sg * HALF;
+    const out = ax === 'x' ? (sg > 0 ? 0 : Math.PI) : sg > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (let a = from + 30 + rand() * 40; a < to - 20; a += 90 + rand() * 70) {
+      const [x, z] = ax === 'x' ? [line, a] : [a, line];
+      collectors.push(...grow(x, z, out, collector, { pieces: 12, len: [26, 42], wander: 0.22, gap: 30, maxTurn: 0.55 }));
+    }
+  }
+  ringPts.forEach(([x, z]) => {
+    const dir = Math.atan2(z - (minZ + maxZ) / 2, x - (minX + maxX) / 2);
+    collectors.push(...grow(x, z, dir, collector, { pieces: 12, len: [26, 42], wander: 0.2, gap: 30, maxTurn: 0.5 }));
+  });
+  {
+    const out = axis === 'x' ? (sign > 0 ? 0 : Math.PI) : sign > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (let a = alongMin + 40 + rand() * 40; a < alongMax - 30; a += 85 + rand() * 70) {
+      const [x, z] = pt(a, farRoad);
+      collectors.push(...grow(x, z, out, collector, { pieces: 9, len: [26, 40], wander: 0.22, gap: 30, maxTurn: 0.55 }));
     }
   }
 
-  // --- Houses and trees ------------------------------------------------------------
-  // A jittered grid of lots over the whole area, skipping the city, the river
-  // and the streets, getting sparser with distance and patchy (via coarse
-  // noise) so the suburbs don't end in a hard line.
-  const outside = (x, z) => Math.max(minX - x, x - maxX, minZ - z, z - maxZ, 0);
-  const nearStreet = (x, z) => {
-    for (const [x1, z1, x2, z2, opts] of streets) {
-      const clear = opts.elev ? BRIDGE_WIDTH / 2 + 2.5 : STREET_CLEAR;
-      const dx = Math.max(x1 - x, 0, x - x2);
-      const dz = Math.max(z1 - z, 0, z - z2);
-      if (dx < clear && dz < clear) return true;
+  // Connectors: now and then a road links two neighbouring collectors part
+  // way out, closing off neighbourhoods the way real suburbs are.
+  {
+    const verts = collectors.map((r) => ({ x: r.x2, z: r.z2, chain: r.chain }));
+    for (const v of verts) {
+      if (rand() < 0.45) continue;
+      let best = null;
+      let bestD = Infinity;
+      for (const w of verts) {
+        if (w.chain === v.chain) continue;
+        const d = Math.hypot(w.x - v.x, w.z - v.z);
+        if (d > 45 && d < 150 && d < bestD) {
+          best = w;
+          bestD = d;
+        }
+      }
+      if (!best) continue;
+      // Two pieces with a slight kink in the middle.
+      const mx = (v.x + best.x) / 2 + (rand() - 0.5) * bestD * 0.25;
+      const mz = (v.z + best.z) / 2 + (rand() - 0.5) * bestD * 0.25;
+      const chain = chains++;
+      const okA = pieceOk(v.x, v.z, mx, mz, 22, chain, v.chain, true);
+      if (!okA) continue;
+      const a = addRoad(v.x, v.z, mx, mz, { ...collector, chain });
+      // Checked from the far end, so the collector it joins there is allowed.
+      if (pieceOk(best.x, best.z, mx, mz, 22, chain, best.chain, true)) {
+        collectors.push(a, addRoad(mx, mz, best.x, best.z, { ...collector, chain }));
+      } else {
+        roads.splice(roads.indexOf(a), 1);
+        streets.splice(streets.indexOf(a), 1);
+      }
     }
-    return false;
-  };
-  const patch = (x, z) => {
-    const cx = Math.floor(x / 55);
-    const cz = Math.floor(z / 55);
-    return mulberry32(hashString(`${cx},${cz}`) ^ 0x9e3779b9)();
-  };
+  }
 
+  // Residential streets branch off collectors (and off each other), winding
+  // a little and mostly ending in a cul-de-sac.
+  const branchFrom = (roadsList, depth) => {
+    const out = [];
+    for (const r of roadsList) {
+      const L = Math.hypot(r.x2 - r.x1, r.z2 - r.z1);
+      const dir = Math.atan2(r.z2 - r.z1, r.x2 - r.x1);
+      for (let t = 14 + rand() * 12; t < L - 12; t += 30 + rand() * 22) {
+        for (const side of [-1, 1]) {
+          if (rand() < (depth ? 0.45 : 0.18)) continue;
+          const x = r.x1 + Math.cos(dir) * t;
+          const z = r.z1 + Math.sin(dir) * t;
+          const d = dir + side * (Math.PI / 2 + (rand() - 0.5) * 0.5);
+          const made = grow(x, z, d, local, { pieces: 2 + Math.floor(rand() * 3), len: [18, 32], wander: 0.45, gap: 21, maxTurn: 0.9, parentChain: r.chain });
+          if (!made.length) continue;
+          const total = made.reduce((sum, m) => sum + Math.hypot(m.x2 - m.x1, m.z2 - m.z1), 0);
+          if (total < 16) {
+            // Too stubby to be a street: drop it.
+            for (const m of made) {
+              roads.splice(roads.indexOf(m), 1);
+              streets.splice(streets.indexOf(m), 1);
+            }
+            continue;
+          }
+          const last = made[made.length - 1];
+          const ll = Math.hypot(last.x2 - last.x1, last.z2 - last.z1);
+          culs.push({ x: last.x2, z: last.z2, ux: (last.x2 - last.x1) / ll, uz: (last.z2 - last.z1) / ll });
+          out.push(...made);
+        }
+      }
+    }
+    return out;
+  };
+  const locals = branchFrom(collectors, 0);
+  locals.push(...branchFrom(locals.filter(() => rand() < 0.5), 1));
+
+  // --- Houses ------------------------------------------------------------------------
+  // Lots line both sides of every suburb road (and the outer side of the
+  // ring road), each house turned to face its street, set back behind a
+  // front yard; cul-de-sac ends get a fan of lots round the turning circle.
   const houses = [];
   const trees = [];
-  const ext = reach + 6;
+  const lotGrid = new Map();
+  const LOT_CELL = 16;
+  const lotKey = (x, z) => `${Math.floor(x / LOT_CELL)},${Math.floor(z / LOT_CELL)}`;
+  const lotFree = (x, z, r) => {
+    const cx = Math.floor(x / LOT_CELL);
+    const cz = Math.floor(z / LOT_CELL);
+    for (let i = cx - 1; i <= cx + 1; i++) {
+      for (let k = cz - 1; k <= cz + 1; k++) {
+        for (const o of lotGrid.get(`${i},${k}`) || []) if (Math.hypot(o.x - x, o.z - z) < (o.r + r) * 0.92) return false;
+      }
+    }
+    return true;
+  };
+  const claim = (x, z, r) => {
+    const key = lotKey(x, z);
+    if (!lotGrid.has(key)) lotGrid.set(key, []);
+    lotGrid.get(key).push({ x, z, r });
+  };
+  // Roads bucketed by area, so lots and trees only test the ones nearby.
+  const ROAD_CELL = 32;
+  let roadHash = null;
+  const clearOfRoads = (x, z, r) => {
+    if (!roadHash) {
+      roadHash = new Map();
+      for (const q of roads) {
+        const pad = q.width / 2 + 8;
+        for (let i = Math.floor((Math.min(q.x1, q.x2) - pad) / ROAD_CELL); i <= Math.floor((Math.max(q.x1, q.x2) + pad) / ROAD_CELL); i++) {
+          for (let k = Math.floor((Math.min(q.z1, q.z2) - pad) / ROAD_CELL); k <= Math.floor((Math.max(q.z1, q.z2) + pad) / ROAD_CELL); k++) {
+            const key = `${i},${k}`;
+            if (!roadHash.has(key)) roadHash.set(key, []);
+            roadHash.get(key).push(q);
+          }
+        }
+      }
+    }
+    for (const q of roadHash.get(`${Math.floor(x / ROAD_CELL)},${Math.floor(z / ROAD_CELL)}`) || []) {
+      if (distToSeg(x, z, q) < q.width / 2 + r) return false;
+    }
+    return true;
+  };
+
+  const tryHouse = (x, z, fx, fz, roadW) => {
+    // (fx, fz): unit vector from the house towards its street.
+    const apartment = rand() < 0.05 && limit(x, z) < reach * 0.35;
+    const w = apartment ? 7 + rand() * 3 : 4.2 + rand() * 1.8;
+    const d = apartment ? 5.5 + rand() * 2 : 3.6 + rand() * 1.3;
+    const garage = apartment || rand() < 0.3 ? 0 : rand() < 0.5 ? -1 : 1;
+    const lotW = w + (garage ? 3.2 : 0) + 2.2;
+    const setback = 3.2 + rand() * 1.8;
+    const lotD = d + setback + 5 + rand() * 4;
+    // House centre: back from the road edge by sidewalk + front yard.
+    const back = roadW / 2 + 1.4 + setback + d / 2;
+    const hx = x - fx * back;
+    const hz = z - fz * back;
+    const r = Math.max(lotW, d + 4) / 2;
+    if (outside(hx, hz) < HALF + 6 || wet(hx, hz, 6) || limit(hx, hz) > reach * 1.08) return false;
+    if (!lotFree(hx, hz, r) || !clearOfRoads(hx, hz, d / 2 + 1.5)) return false;
+    claim(hx, hz, r);
+    const twoStorey = !apartment && rand() < 0.32;
+    houses.push({
+      x: hx,
+      z: hz,
+      heading: Math.atan2(fx, fz), // local +z faces the street
+      w,
+      d,
+      h: apartment ? 4.5 + rand() * 3 : twoStorey ? 3.3 + rand() * 0.5 : 1.9 + rand() * 0.5,
+      kind: apartment ? 'apartment' : 'house',
+      roof: apartment ? 'flat' : rand() < 0.3 ? 'hip' : 'gable',
+      tone: rand(),
+      roofTone: rand(),
+      garage,
+      setback,
+      lotW,
+      lotD,
+      fence: !apartment && rand() < 0.55,
+      pool: !apartment && rand() < 0.14,
+      car: rand() < 0.5,
+      lit: rand(),
+      seed: rand(),
+    });
+    // A tree or two in the back garden, and now and then one out front.
+    const bx = hx - fx * (d / 2 + 2.5);
+    const bz = hz - fz * (d / 2 + 2.5);
+    if (rand() < 0.75) trees.push({ x: bx + (rand() - 0.5) * lotW * 0.8, z: bz + (rand() - 0.5) * 2, s: 0.75 + rand() * 0.5 });
+    if (rand() < 0.35) trees.push({ x: bx + (rand() - 0.5) * lotW * 0.8, z: bz - fz * 2, s: 0.7 + rand() * 0.5 });
+    if (rand() < 0.4) {
+      const sx = hx + fx * (d / 2 + setback * 0.6) + -fz * (lotW / 2 - 1);
+      const sz = hz + fz * (d / 2 + setback * 0.6) + fx * (lotW / 2 - 1);
+      trees.push({ x: sx, z: sz, s: 0.6 + rand() * 0.35 });
+    }
+    return true;
+  };
+
+  const ringSides = roads.filter((r) => r.ring).slice(0, 4);
+  const farBankRoad = roads.filter((r) => r.ring)[4];
+  const frontage = [
+    ...locals,
+    ...collectors,
+    ...ringSides.filter((r, i) => {
+      // Skip the side of the ring road the river runs along.
+      const sideAx = i % 2 === 0 ? 'z' : 'x';
+      const sideSg = i === 0 || i === 3 ? -1 : 1;
+      return !(sideAx === axis && sideSg === sign);
+    }),
+    farBankRoad,
+  ];
+  for (const r of frontage) {
+    const L = Math.hypot(r.x2 - r.x1, r.z2 - r.z1);
+    const ux = (r.x2 - r.x1) / L;
+    const uz = (r.z2 - r.z1) / L;
+    for (const side of [-1, 1]) {
+      // Normal pointing away from the road on this side; houses face back.
+      const nx = -uz * side;
+      const nz = ux * side;
+      for (let t = 7 + rand() * 3; t < L - 6; t += 9 + rand() * 3) {
+        const x = r.x1 + ux * t;
+        const z = r.z1 + uz * t;
+        if (r.ring && outside(x + nx * 10, z + nz * 10) < HALF) continue; // the city side
+        tryHouse(x, z, -nx, -nz, r.width);
+      }
+    }
+  }
+  for (const c of culs) {
+    // A turning circle, with lots fanned round its end.
+    for (const ang of [-1.2, -0.45, 0.45, 1.2, 0]) {
+      if (ang === 0 && rand() < 0.4) continue;
+      const a = Math.atan2(c.uz, c.ux) + ang;
+      const x = c.x + Math.cos(a) * 3.5;
+      const z = c.z + Math.sin(a) * 3.5;
+      tryHouse(x, z, -Math.cos(a), -Math.sin(a), 9);
+    }
+  }
+
+  // --- Woods -----------------------------------------------------------------------------
+  // Trees fill the ground between neighbourhoods, gathered into patches.
+  const patch = (x, z) => {
+    const cx = Math.floor(x / 45);
+    const cz = Math.floor(z / 45);
+    return mulberry32(hashString(`${cx},${cz}`) ^ 0x9e3779b9)();
+  };
+  const ext = reach * 1.25 + 20;
+  const area = (spanX + ext * 2) * (spanZ + ext * 2) + Math.abs(far - edge) * (spanX + spanZ);
+  const attempts = Math.min(60000, area / 14);
   const xs0 = minX - ext - (axis === 'x' && sign < 0 ? Math.abs(far - edge) : 0);
   const xs1 = maxX + ext + (axis === 'x' && sign > 0 ? Math.abs(far - edge) : 0);
   const zs0 = minZ - ext - (axis === 'z' && sign < 0 ? Math.abs(far - edge) : 0);
   const zs1 = maxZ + ext + (axis === 'z' && sign > 0 ? Math.abs(far - edge) : 0);
-
-  for (let gx = xs0; gx < xs1; gx += HOUSE_CELL) {
-    for (let gz = zs0; gz < zs1; gz += HOUSE_CELL) {
-      const x = gx + (rand() - 0.5) * 2.2;
-      const z = gz + (rand() - 0.5) * 2.2;
-      const e = outside(x, z);
-      if (e < HALF + 4.5) continue; // the city and its ring road
-
-      const { t, w } = riverT(x, z);
-      const onFarSide = t >= w;
-      if (t > -4 && t < w + 5) {
-        // On or right beside the water: the banks get a scatter of trees.
-        if ((t < -1 || t > w + 1) && rand() < 0.45 && !nearStreet(x, z)) trees.push({ x, z, s: 0.8 + rand() * 0.4 });
-        continue;
-      }
-      if (nearStreet(x, z)) continue;
-
-      const d = onFarSide ? t - w : e;
-      const fade = 1 - smoothstep(reach * 0.3, onFarSide ? reach * 0.75 : reach, d);
-      const p = 0.95 * fade * (0.45 + 0.55 * patch(x, z));
-      const roll = rand();
-      if (roll < p && houses.length < MAX_HOUSES) {
-        const tall = rand() < 0.07;
-        houses.push({
-          x,
-          z,
-          w: tall ? 5 + rand() * 1.6 : 3.2 + rand() * 2,
-          d: tall ? 4.6 + rand() * 1.4 : 3 + rand() * 1.6,
-          h: tall ? 4.2 + rand() * 3 : 1.6 + rand() * 1.5,
-          turn: rand() < 0.5,
-          tone: rand(),
-          lit: rand() < 0.6 ? 1 + (rand() < 0.3 ? 1 : 0) : 0,
-          flat: tall,
-        });
-      } else if (roll < p + 0.22 * fade && trees.length < MAX_TREES) {
-        trees.push({ x, z, s: 0.7 + rand() * 0.6 });
-      }
-    }
+  for (let i = 0; i < attempts && trees.length < MAX_TREES; i++) {
+    const x = xs0 + rand() * (xs1 - xs0);
+    const z = zs0 + rand() * (zs1 - zs0);
+    if (outside(x, z) < HALF + 5) continue;
+    const { t, w } = riverT(x, z);
+    if (t > -2 && t < w + 2) continue;
+    const bank = t > -9 && t < w + 9;
+    const p = patch(x, z);
+    const keep = bank ? 0.55 : p > 0.42 ? (p - 0.42) * 1.6 : 0.04;
+    if (rand() > keep) continue;
+    if (!lotFree(x, z, 1.2) || !clearOfRoads(x, z, 2.2)) continue;
+    trees.push({ x, z, s: 0.75 + rand() * 0.6 });
   }
 
-  return { river, bridge, streets, houses, trees, reach };
+  return { river, bridge, streets, houses, trees, culs, reach };
 }
 
-function smoothstep(a, b, x) {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
+/** Shortest distance between two segments. */
+function segDist(a, b) {
+  if (segCross(a, b)) return 0;
+  return Math.min(
+    distToSeg(a.x1, a.z1, b),
+    distToSeg(a.x2, a.z2, b),
+    distToSeg(b.x1, b.z1, a),
+    distToSeg(b.x2, b.z2, a)
+  );
+}
+
+function segCross(a, b) {
+  const d1 = orient(b.x1, b.z1, b.x2, b.z2, a.x1, a.z1);
+  const d2 = orient(b.x1, b.z1, b.x2, b.z2, a.x2, a.z2);
+  const d3 = orient(a.x1, a.z1, a.x2, a.z2, b.x1, b.z1);
+  const d4 = orient(a.x1, a.z1, a.x2, a.z2, b.x2, b.z2);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+const orient = (ax, az, bx, bz, cx, cz) => (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+
+function distToSeg(px, pz, s) {
+  const rx = s.x2 - s.x1;
+  const rz = s.z2 - s.z1;
+  const l2 = rx * rx + rz * rz || 1;
+  const t = Math.min(1, Math.max(0, ((px - s.x1) * rx + (pz - s.z1) * rz) / l2));
+  return Math.hypot(s.x1 + rx * t - px, s.z1 + rz * t - pz);
 }

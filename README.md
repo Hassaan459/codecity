@@ -36,8 +36,11 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
 | `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks |
-| `src/outskirts.js` | Plans the river, its islands, the bridge and the suburbs around the city |
-| `src/scene.js` | Renders it all: instanced buildings with shader-drawn windows, traffic, bloom, and the camera |
+| `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |
+| `src/roads.js` | Joins every street into one road network of junctions and road pieces |
+| `src/traffic.js` | Drives cars along that network: lanes, turns at junctions and traffic lights |
+| `src/models.js` | Builds the detailed models: cars, buses, people, boats, roofs, lamps and signals |
+| `src/scene.js` | Renders it all: buildings with shader-drawn windows, streets, houses, traffic, pedestrians, bloom and the camera |
 | `src/main.js` | The interface: search, legend, file card and view controls |
 
 The GitHub API allows 60 requests an hour without signing in. Each city uses two, and results are cached for the browser session.

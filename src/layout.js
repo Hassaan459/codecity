@@ -33,15 +33,22 @@ export const MIN_BUILDING_SIZE = 2.4;
 export const MAX_BUILDING_SIZE = 7.5;
 export const FOOTPRINT_SCALE = 0.75;
 
-// Space between buildings, plus a wider alley every few cells (2-6, seeded).
+// Space between neighbouring buildings.
 export const BUILDING_GAP = 0.5;
-export const ALLEY_WIDTH = 1.6;
+
+// Streets inside a neighbourhood: local streets, and every few blocks a
+// wider avenue. Options tell scene.js how to dress and use each street.
+const LOCAL_STREET = 9;
+const AVENUE_WIDTH = 12;
+const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 17, dashes: false, kind: 'local' };
+const AVENUE_OPTS = { width: AVENUE_WIDTH, lamps: 14, dashes: true, kind: 'avenue' };
 
 // Street width between districts (scene.js paints lane markings in here).
 export const DISTRICT_GAP = 13;
+const ARTERIAL_OPTS = { width: DISTRICT_GAP, lamps: 15, dashes: true, kind: 'arterial' };
 
-// Inner street width between neighbourhoods, by nesting level.
-const BLOCK_GAPS = [3.6, 2.4];
+// Street width between neighbourhoods, by nesting level.
+const BLOCK_GAPS = [LOCAL_STREET, LOCAL_STREET];
 const MAX_BLOCK_DEPTH = 2;
 const MIN_BLOCK_FILES = 4; // smaller subfolders merge into their parent block
 
@@ -57,16 +64,17 @@ const POCKET_MIN = 4;
  * @param {Array<{path: string, type: string, size?: number}>} treeData
  * @param {{seed?: string}} options  seed: usually the repo's full name
  * @returns {{
- *   buildings: Array<{x,y,width,depth,height,name,path,size,lang,district,tiers}>,
+ *   buildings: Array<{x,y,width,depth,height,name,path,size,lang,district,front,tiers}>,
  *   districts: Array<{name,x,y,width,depth,fileCount,totalSize,maxHeight}>,
- *   blocks: Array<{x,y,width,depth,level}>,
+ *   cityBlocks: Array<{x,y,width,depth}>,
  *   parks: Array<{x,y,width,depth}>,
- *   streets: Array<[number, number, number, number]>,
+ *   streets: Array<[number, number, number, number, {width, lamps, dashes, kind}]>,
  *   bounds: {minX,maxX,minZ,maxZ,maxHeight},
  *   anchor: {x: number, z: number}
  * }}
  *   All x/y pairs are top-left corners on the ground plane; layout y maps to
- *   world z. `tiers` is null or a list of [start, length, scale] fractions
+ *   world z. `front` is the side a building faces its street: -1 (towards
+ *   -z), 1 (towards +z) or 0 (inside the block). `tiers` is null or a list of [start, length, scale] fractions
  *   describing a stepped tower.
  */
 export function computeLayout(treeData, { seed = 'codecity' } = {}) {
@@ -87,13 +95,14 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
   const anchorWorld = { x: anchor.u * cityWidth, z: anchor.v * cityDepth };
 
   const buildings = [];
-  const blocks = [];
+  const cityBlocks = [];
+  const innerStreets = [];
   const pockets = [];
   const districtOut = [];
 
   placed.forEach((d, districtIndex) => {
     const start = buildings.length;
-    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, blocks, pockets, districtIndex, rand });
+    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, districtIndex, rand });
 
     let maxHeight = 0;
     let totalSize = 0;
@@ -123,7 +132,16 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     maxHeight: districtOut.reduce((m, d) => Math.max(m, d.maxHeight), 0),
   };
 
-  return { buildings, districts: districtOut, blocks, parks, pockets, streets, bounds, anchor: anchorWorld };
+  return {
+    buildings,
+    districts: districtOut,
+    cityBlocks,
+    parks,
+    pockets,
+    streets: [...streets.map((s) => [...s, ARTERIAL_OPTS]), ...innerStreets],
+    bounds,
+    anchor: anchorWorld,
+  };
 }
 
 // --- Downtown ------------------------------------------------------------------
@@ -506,10 +524,15 @@ function computeBuildingFootprint(fileSize) {
 }
 
 /**
- * An irregular grid: the block's proportions, each row's depth and where the
- * alleys fall all vary (seeded). Every row also divides its width into lots
- * of its own, so lot lines don't run straight through the block like a
- * pegboard; they stagger from row to row the way real frontages do.
+ * A neighbourhood's street grid, laid out the way real city blocks are:
+ *
+ *  - Rows of lots pair up back to back into blocks two lots deep (now and
+ *    then one or three), each lot fronting a street.
+ *  - Local streets run between the blocks; every few blocks the street is a
+ *    wider avenue.
+ *  - Each band of blocks has its own cross streets, so they jog from one band
+ *    to the next (T-junctions, not a ruled grid).
+ *  - Inside a block every row splits its frontage into lots of its own width.
  */
 function gridMetrics(files, rand) {
   const n = files.length;
@@ -519,34 +542,72 @@ function gridMetrics(files, rand) {
   const largest = files.reduce((max, f) => Math.max(max, f.size || 0), 0);
   const cell = computeBuildingFootprint(largest) + BUILDING_GAP;
 
-  const track = (count, spread = 0.55, low = 0.78) => {
-    const sizes = [];
-    const starts = [];
-    let pos = 0;
-    let sinceAlley = 0;
-    for (let i = 0; i < count; i++) {
-      starts.push(pos);
-      sizes.push(cell * (low + rand() * spread));
-      pos += sizes[i];
-      sinceAlley += 1;
-      const alley = i < count - 1 && sinceAlley >= 2 && (sinceAlley >= 6 || rand() < 0.3);
-      if (alley) {
-        pos += ALLEY_WIDTH * (0.8 + rand() * 0.6);
-        sinceAlley = 0;
-      }
-    }
-    return { sizes, starts, total: pos };
-  };
-  const x = track(cols);
-  const z = track(rows);
-  // Each row's own lots, stretched to the block's width.
-  const rowLots = [];
-  for (let r = 0; r < rows; r++) {
-    const own = track(cols, 0.8, 0.6);
-    const f = x.total / own.total;
-    rowLots.push({ w: own.sizes.map((v) => v * f), x: own.starts.map((v) => v * f) });
+  // Bands of rows: each band is one strip of blocks between two streets.
+  const bands = [];
+  for (let r = 0; r < rows; ) {
+    const roll = rand();
+    const count = Math.min(rows - r, roll < 0.12 ? 1 : roll < 0.88 ? 2 : 3);
+    const rowDepths = Array.from({ length: count }, () => cell * (0.85 + rand() * 0.45));
+    bands.push({ count, rowDepths, depth: rowDepths.reduce((a, b) => a + b, 0) });
+    r += count;
   }
-  return { cols, rows, rowLots, rowD: z.sizes, rowZ: z.starts, w: x.total, d: z.total };
+  let z = 0;
+  let sinceAvenue = 0;
+  let avenueEvery = 3 + Math.floor(rand() * 3);
+  bands.forEach((band, i) => {
+    band.z = z;
+    z += band.depth;
+    band.gapAfter = 0;
+    if (i < bands.length - 1) {
+      sinceAvenue += 1;
+      const avenue = sinceAvenue >= avenueEvery;
+      if (avenue) {
+        sinceAvenue = 0;
+        avenueEvery = 3 + Math.floor(rand() * 3);
+      }
+      band.avenue = avenue;
+      band.gapAfter = avenue ? AVENUE_WIDTH : LOCAL_STREET * (0.95 + rand() * 0.2);
+      z += band.gapAfter;
+    }
+  });
+
+  // Width: the lots plus room for the cross streets of a typical band.
+  const typicalStreets = cols >= 5 ? Math.max(1, Math.round(cols / 5.5)) : 0;
+  const width = cols * cell + typicalStreets * LOCAL_STREET;
+
+  for (const band of bands) {
+    // How many cross streets this band has, and where (each block >= 2 lots).
+    let cuts = cols >= 5 ? Math.round(cols / (3.5 + rand() * 4)) : 0;
+    cuts = Math.max(0, Math.min(cuts, Math.floor(cols / 2) - 1));
+    while (cuts > 0 && width - cuts * LOCAL_STREET < cols * cell * 0.7) cuts -= 1;
+    const counts = Array(cuts + 1).fill(2);
+    for (let left = cols - counts.length * 2; left > 0; left--) counts[Math.floor(rand() * counts.length)] += 1;
+    const weights = counts.map((c) => c * (0.85 + rand() * 0.3));
+    const usable = width - cuts * LOCAL_STREET;
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    let x = 0;
+    band.segments = counts.map((count, i) => {
+      const w = (usable * weights[i]) / totalWeight;
+      const seg = { x, w, rows: [] };
+      // Every row of the block divides the frontage its own way.
+      for (let r = 0; r < band.count; r++) {
+        const sizes = Array.from({ length: count }, () => 0.65 + rand() * 0.7);
+        const total = sizes.reduce((a, b) => a + b, 0);
+        let lx = x;
+        seg.rows.push(
+          sizes.map((sz) => {
+            const lot = { x: lx, w: (w * sz) / total };
+            lx += lot.w;
+            return lot;
+          })
+        );
+      }
+      x += w + LOCAL_STREET;
+      return seg;
+    });
+  }
+
+  return { cols, rows, bands, w: width, d: z };
 }
 
 /** Bottom-up: sizes each block to fit its loose-file grid plus child blocks. */
@@ -571,9 +632,11 @@ function sizeBlock(block, rand) {
   }
 
   const gap = BLOCK_GAPS[Math.min(block.depth - 1, BLOCK_GAPS.length - 1)];
-  const { w, d, holes } = shelfPack(items, gap);
+  const { w, d, holes, rows } = shelfPack(items, gap);
   block.items = items;
   block.holes = holes;
+  block.shelf = rows;
+  block.gap = gap;
   block.w = w;
   block.d = d;
 }
@@ -626,7 +689,7 @@ function shelfPack(items, gap) {
     if (width - end >= POCKET_MIN) holes.push({ x: end, y: r.y, w: width - end, d: r.depth });
   }
 
-  return { w: width, d: y + rowDepth, holes };
+  return { w: width, d: y + rowDepth, holes, rows };
 }
 
 // --- Placement ---------------------------------------------------------------------
@@ -639,15 +702,33 @@ function shelfPack(items, gap) {
 function placeBlock(block, x, y, anchor, ctx) {
   const flipX = anchor.x > x + block.w / 2;
   const flipZ = anchor.z > y + block.d / 2;
-  const multi = block.items.length > 1;
-
   for (const item of block.items) {
     const ix = x + (flipX ? block.w - item.x - item.w : item.x);
     const iz = y + (flipZ ? block.d - item.y - item.d : item.y);
-    if (multi) ctx.blocks.push({ x: ix, y: iz, width: item.w, depth: item.d, level: block.depth });
 
     if (item.kind === 'grid') layoutGrid(block.files, block.grid, ix, iz, anchor, ctx);
     else placeBlock(item.block, ix, iz, anchor, ctx);
+  }
+
+  // Streets between the packed neighbourhoods: one between each pair of
+  // shelf rows, and one between neighbours within a row.
+  if (block.shelf) {
+    const g = block.gap;
+    const px = (lx) => x + (flipX ? block.w - lx : lx);
+    const pz = (lz) => y + (flipZ ? block.d - lz : lz);
+    block.shelf.forEach((row, r) => {
+      const last = r === block.shelf.length - 1;
+      if (!last) {
+        const z = pz(row.y + row.depth + g / 2);
+        ctx.streets.push([x, z, x + block.w, z, LOCAL_OPTS]);
+      }
+      row.items.slice(0, -1).forEach((it) => {
+        const sx = px(it.x + it.w + g / 2);
+        const za = pz(r > 0 ? row.y - g / 2 : row.y);
+        const zb = pz(last ? row.y + row.depth : row.y + row.depth + g / 2);
+        ctx.streets.push([sx, Math.min(za, zb), sx, Math.max(za, zb), LOCAL_OPTS]);
+      });
+    });
   }
 
   for (const h of block.holes || []) {
@@ -661,46 +742,64 @@ function placeBlock(block, x, y, anchor, ctx) {
   }
 }
 
-/** Fills a grid with buildings, tallest in the cells closest to downtown. */
+/**
+ * Fills a neighbourhood grid with buildings, tallest in the lots closest to
+ * downtown. Buildings stand at the front of their lot, facing the street,
+ * leaving yards and courtyards behind; it also records the grid's blocks and
+ * streets.
+ */
 function layoutGrid(files, grid, x, y, anchor, ctx) {
-  const { cols, rows, rowLots, rowD, rowZ } = grid;
+  const { rand } = ctx;
   const cells = [];
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      const cx = x + rowLots[row].x[col];
-      const cz = y + rowZ[row];
-      const cw = rowLots[row].w[col];
-      const cd = rowD[row];
-      cells.push({ cx, cz, cw, cd, dist: Math.hypot(cx + cw / 2 - anchor.x, cz + cd / 2 - anchor.z) });
+  grid.bands.forEach((band, b) => {
+    const top = y + band.z;
+    const before = b > 0 ? grid.bands[b - 1].gapAfter : 0;
+    band.segments.forEach((seg, s) => {
+      ctx.cityBlocks.push({ x: x + seg.x, y: top, width: seg.w, depth: band.depth });
+      // A cross street after every block but the last in the band.
+      if (s < band.segments.length - 1) {
+        const sx = x + seg.x + seg.w + LOCAL_STREET / 2;
+        ctx.streets.push([sx, top - before / 2, sx, top + band.depth + band.gapAfter / 2, LOCAL_OPTS]);
+      }
+      let rz = top;
+      seg.rows.forEach((lots, r) => {
+        const depth = band.rowDepths[r];
+        // Which street the row faces: up or down; a middle row faces neither.
+        const front = band.count === 1 ? (rand() < 0.5 ? -1 : 1) : r === 0 ? -1 : r === band.count - 1 ? 1 : 0;
+        for (const lot of lots) {
+          const cx = x + lot.x;
+          cells.push({ cx, cz: rz, cw: lot.w, cd: depth, front, dist: Math.hypot(cx + lot.w / 2 - anchor.x, rz + depth / 2 - anchor.z) });
+        }
+        rz += depth;
+      });
+    });
+    if (band.gapAfter) {
+      const sz = top + band.depth + band.gapAfter / 2;
+      ctx.streets.push([x, sz, x + grid.w, sz, band.avenue ? AVENUE_OPTS : LOCAL_OPTS]);
     }
-  }
+  });
+
   cells.sort((a, b) => a.dist - b.dist);
   const ordered = [...files].sort((a, b) => (b.size || 0) - (a.size || 0));
 
-  const { rand } = ctx;
   ordered.forEach((file, i) => {
-    const { cx, cz, cw, cd } = cells[i];
+    const { cx, cz, cw, cd, front } = cells[i];
     const fileSize = file.size || 0;
     const roomX = cw - BUILDING_GAP;
     const roomZ = cd - BUILDING_GAP;
-    // Every building fills most of its cell (bigger files fill more), so
-    // blocks read as solid city blocks rather than scattered boxes.
     const t = (computeBuildingFootprint(fileSize) - MIN_BUILDING_SIZE) / (MAX_BUILDING_SIZE - MIN_BUILDING_SIZE);
-    const fill = 0.68 + 0.3 * t;
-
-    // Rectangular footprints in either orientation, nudged off-centre a
-    // little, so blocks don't read as a perfect pegboard.
-    const aspect = 0.66 + rand() * 0.34;
-    const wide = rand() < 0.5;
-    const width = Math.max(roomX * fill * (wide ? 1 : aspect), 0.3);
-    const depth = Math.max(roomZ * fill * (wide ? aspect : 1), 0.3);
-    const offX = (roomX - width) * (rand() - 0.5) * 0.95;
-    const offZ = (roomZ - depth) * (rand() - 0.5) * 0.95;
+    // Wide along the street (frontages nearly touch, like a real street
+    // wall), less deep, so yards open up behind.
+    const width = Math.max(roomX * Math.min(0.97, 0.78 + 0.17 * t + rand() * 0.06), 0.3);
+    const depth = Math.max(roomZ * Math.min(0.95, 0.58 + 0.3 * t + rand() * 0.12), 0.3);
+    const setback = BUILDING_GAP / 2 + rand() * Math.min(0.6, (roomZ - depth) * 0.3);
+    const bx = cx + cw / 2 - width / 2 + (roomX - width) * (rand() - 0.5) * 0.5;
+    const by = front < 0 ? cz + setback : front > 0 ? cz + cd - setback - depth : cz + cd / 2 - depth / 2;
     const height = fileHeight(fileSize);
 
     ctx.buildings.push({
-      x: cx + cw / 2 - width / 2 + offX,
-      y: cz + cd / 2 - depth / 2 + offZ,
+      x: bx,
+      y: by,
       width,
       depth,
       height,
@@ -709,9 +808,16 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
       size: fileSize,
       lang: getLanguage(file.name),
       district: ctx.districtIndex,
+      front,
       tiers: pickTiers(height, Math.min(width, depth), rand),
     });
   });
+
+  // Lots left over become small gardens.
+  for (let i = ordered.length; i < cells.length; i++) {
+    const c = cells[i];
+    ctx.pockets.push({ x: c.cx + 0.3, y: c.cz + 0.3, width: c.cw - 0.6, depth: c.cd - 0.6, level: 0 });
+  }
 }
 
 /** Stepped-tower profile: [start, length, scale] per tier, as fractions. */

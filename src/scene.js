@@ -15,6 +15,19 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
+import { buildRoadGraph } from './roads.js';
+import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
+import {
+  createVehicleModels,
+  createPersonModel,
+  createBoatModel,
+  createSignalModel,
+  createGableRoof,
+  createHipRoof,
+  createWaterTower,
+  createSpire,
+  createStreetLampModel,
+} from './models.js';
 import { LANGUAGES, mulberry32, hashString, prefersReducedMotion } from './utils.js';
 
 // --- Look ----------------------------------------------------------------------
@@ -22,9 +35,9 @@ import { LANGUAGES, mulberry32, hashString, prefersReducedMotion } from './utils
 const SKY_TOP = '#081331';
 const SKY_MID = '#18295a';
 const HORIZON = '#3a4d7c'; // also the fog colour, so the ground melts into the sky
-const GROUND_COLOR = '#28324a';
+const GROUND_COLOR = '#1f3626'; // grass and earth beyond the paved city
+const ASPHALT_COLOR = '#3b414d';
 const BLOCK_COLOR = '#323c51';
-const INNER_BLOCK_COLOR = '#3c4760';
 const PARK_COLOR = '#24452f';
 const MARKING_COLOR = '#b3a682';
 const LAMP_COLOR = '#ffc46b';
@@ -39,26 +52,32 @@ const CAR_COLORS = ['#d9dee8', '#2a2f3a', '#a3242c', '#2456a0', '#e8e2d4', '#5a6
 
 // --- Geometry ------------------------------------------------------------------
 
-const SLAB_HEIGHT = 0.35; // district plots are raised slightly above the street
-const SLAB_PAD = 1.4; // plot extends this far past its outermost buildings
+const SLAB_HEIGHT = 0.35; // city blocks (pavement and lots) stand this far above the street
 const INNER_SLAB_RISE = 0.1; // neighbourhood blocks sit a touch higher still
-const INNER_SLAB_PAD = 0.55;
 const PARK_HEIGHT = 0.22;
 const DASH_LENGTH = 2.2;
 const DASH_GAP = 2.4;
 const DASH_WIDTH = 0.26;
-const LAMP_SPACING = 15;
-const LANE_OFFSET = 1.9; // cars drive this far right of the centre line
 const GROW_DURATION = 0.9; // seconds for one building to rise
 const FLIGHT_DURATION = 1.6;
 const LABEL_LIMIT = 48;
 const COLLISION_CELL = 12;
-const MAX_CARS = 260;
+const MAX_CARS = 460;
+const MAX_PEOPLE = 900;
+const SIDEWALK = 1.25; // pavement round each city block, kerb included
 const MAX_TREES = 4000;
-const KERB_WIDTH = 0.55; // pale pavement edge around each district plot
+const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
 const WATER_LEVEL = 0.1;
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
-const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d'];
+const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d', '#2f3a33', '#5b3030'];
+const LAWN_COLORS = ['#2f5a34', '#356338', '#2b5030', '#3a6a3a', '#2e5a3c'];
+const WINDOW_LIT = ['#ffcf8a', '#ffd9a0', '#ffc070', '#fff0d0'].map((c) => new THREE.Color(c).multiplyScalar(1.5));
+const WINDOW_DARK = new THREE.Color('#1a2332');
+const PEOPLE_COLORS = ['#2b2f3a', '#7a2630', '#2c4e7a', '#d9d4c7', '#3f6b4a', '#8a6a3c', '#5b3d6e', '#b8462e', '#1e1e22', '#6a7280'];
+const SKIN_COLORS = ['#f1c9a5', '#d9a27a', '#b07a52', '#7c5034', '#5a3a26'];
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const AWNING_COLORS = ['#8c2a2a', '#2a5c3a', '#24406e', '#7a4a1e', '#5a2a52', '#1f5f63', '#9a7a2a'];
+const SIGN_COLORS = ['#ff4fa3', '#4fe6ff', '#ffb347', '#9dff5a', '#ff5a4f', '#c58bff', '#ffffff'].map((c) => new THREE.Color(c).multiplyScalar(2.2));
 
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -207,7 +226,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const uniforms = { uTime: { value: 100 }, uWindow: { value: 1.2 } };
   const { material: buildingMaterial, depthMaterial: buildingDepthMaterial } = createBuildingMaterials(uniforms);
   const blockMaterial = new THREE.MeshStandardMaterial({ color: BLOCK_COLOR, roughness: 0.9 });
-  const innerBlockMaterial = new THREE.MeshStandardMaterial({ color: INNER_BLOCK_COLOR, roughness: 0.85 });
   const parkMaterial = new THREE.MeshStandardMaterial({ color: PARK_COLOR, roughness: 1 });
   const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#3a2c22', roughness: 1 });
   const crownMaterial = new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true });
@@ -234,7 +252,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     polygonOffsetUnits: -2,
   });
   const propMaterial = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.3 });
-  const kerbMaterial = new THREE.MeshStandardMaterial({ color: '#3a4459', roughness: 0.85 });
+  const kerbMaterial = new THREE.MeshStandardMaterial({ color: '#8b8f98', roughness: 0.85 });
   const plazaMaterial = new THREE.MeshStandardMaterial({ color: '#363d4d', roughness: 0.8 });
   const parkingMaterial = new THREE.MeshStandardMaterial({ color: '#181d28', roughness: 0.95 });
   const stoneMaterial = new THREE.MeshStandardMaterial({ color: '#4a5163', roughness: 0.8 });
@@ -299,7 +317,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const cableMaterial = new THREE.LineBasicMaterial({ color: '#8d97ab', transparent: true, opacity: 0.75 });
   const houseMaterial = new THREE.MeshStandardMaterial({ roughness: 0.92 });
   const roofMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85, flatShading: true });
-  const houseWindowMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffcf8a').multiplyScalar(1.15) });
+  const houseWindowMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff' });
   const navLightMaterial = new THREE.PointsMaterial({
     size: 7,
     sizeAttenuation: false,
@@ -360,34 +378,23 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
-  // Cars come in three instanced parts: a painted body (chassis + roof), a
-  // tapered glass cabin, and four wheels.
-  const carBodyGeometry = () =>
-    mergeGeometries([
-      new THREE.BoxGeometry(2.1, 0.4, 0.98).translate(0, 0.4, 0),
-      new THREE.BoxGeometry(0.55, 0.1, 0.94).translate(0.74, 0.62, 0),
-      new THREE.BoxGeometry(0.98, 0.07, 0.84).translate(-0.14, 1.0, 0),
-    ]);
-  const carGlassGeometry = () => {
-    const g = new THREE.BoxGeometry(1.26, 0.4, 0.88).translate(-0.12, 0.79, 0);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      // Rake the windscreen and rear window by pulling the top edge in.
-      if (p.getY(i) > 0.8) p.setX(i, -0.14 + (p.getX(i) + 0.12) * 0.76);
-    }
-    g.computeVertexNormals();
-    return g;
-  };
-  const carWheelGeometry = () =>
-    mergeGeometries(
-      [
-        [0.68, 0.47],
-        [0.68, -0.47],
-        [-0.66, 0.47],
-        [-0.66, -0.47],
-      ].map(([x, z]) => new THREE.CylinderGeometry(0.2, 0.2, 0.16, 12).rotateX(Math.PI / 2).translate(x, 0.2, z))
-    );
   const carGlassMaterial = new THREE.MeshStandardMaterial({ color: '#1c2638', roughness: 0.12, metalness: 0.7 });
+  const asphaltMaterial = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.92 });
+  const roadMaterial = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const sidewalkMaterial = new THREE.MeshStandardMaterial({ color: '#59606e', roughness: 0.9 });
+  const zebraMaterial = new THREE.MeshBasicMaterial({ color: '#b9b6ad', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const signalLampMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
+  const clothMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  const lawnMaterial = new THREE.MeshStandardMaterial({ roughness: 1 });
+  const brickMaterial = new THREE.MeshStandardMaterial({ color: '#6d4a40', roughness: 0.9 });
+  const porchMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd79a').multiplyScalar(3) });
+  const trimMaterial = new THREE.MeshStandardMaterial({ color: '#d8d4c8', roughness: 0.7 });
+  const garageDoorMaterial = new THREE.MeshStandardMaterial({ color: '#b9b3a5', roughness: 0.6 });
+  const concreteMaterial = new THREE.MeshStandardMaterial({ color: '#7d7f84', roughness: 0.95 });
+  const poolWaterMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#38d4ff').multiplyScalar(1.4) });
+  const boatMaterial = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 });
+  const vehicles = createVehicleModels();
+  const people = createPersonModel();
   const tyreMaterial = new THREE.MeshStandardMaterial({ color: '#16171b', roughness: 0.9 });
   const parapetMaterial = new THREE.MeshStandardMaterial({ roughness: 0.75 });
   const pathMaterial = new THREE.MeshStandardMaterial({ color: '#6c6a63', roughness: 0.95 });
@@ -431,6 +438,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const tmpMatrix = new THREE.Matrix4();
   const tmpColor = new THREE.Color();
   const tmpVec = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpScale = new THREE.Vector3();
   const raycaster = new THREE.Raycaster();
 
   // --- Building the city ------------------------------------------------------------
@@ -465,7 +474,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     interactive = isInteractive;
     renderer.domElement.style.cursor = '';
 
-    const { buildings, districts, blocks, parks, pockets = [], streets, bounds, anchor } = layout;
+    const { buildings, districts, cityBlocks = [], parks, pockets = [], streets, bounds, anchor } = layout;
     const rand = mulberry32(hashString(seed));
     const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
     const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
@@ -485,18 +494,33 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     cityGroup.add(lateGroup);
 
     const outskirts = planOutskirts(bounds, anchor, seed);
+    // One road network for the whole map: city streets (whose ends may be
+    // extended to meet the street beyond) and the suburbs' roads.
+    const roads = buildRoadGraph([
+      ...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.kind === 'arterial' ? 8 : 40 })),
+      ...outskirts.streets,
+    ]);
+    const signals = planSignals(roads, rand);
+    const core = { minX: bounds.minX - DISTRICT_GAP, maxX: bounds.maxX + DISTRICT_GAP, minZ: bounds.minZ - DISTRICT_GAP, maxZ: bounds.maxZ + DISTRICT_GAP };
+
     const trees = createTreeBatch();
-    buildPlots(districts, blocks);
-    buildLots(parks, downtown, radius, rand, trees, lateGroup);
+    const parked = createParkedCars();
+    addSlabs([{ x: core.minX, z: core.minZ, w: core.maxX - core.minX, d: core.maxZ - core.minZ, y0: 0, y1: 0.03 }], asphaltMaterial);
+    buildPlots(cityBlocks);
+    buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(pockets, rand, trees);
-    const { lanes, lampPoints } = buildStreets([...streets, ...outskirts.streets]);
+    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand);
     buildRiver(outskirts, lampPoints, rand, trees);
-    buildHouses(outskirts.houses, trees, outskirts.trees, rand);
+    const boats = buildBoats(outskirts, rand, lateGroup);
+    buildHouses(outskirts.houses, trees, outskirts.trees, rand, parked);
     trees.flush();
+    parked.flush(lateGroup);
     const towers = buildBuildings(buildings, downtown, radius, rand, lateGroup);
 
     const beacons = buildRooftops(buildings, rand, lateGroup);
-    const traffic = buildTraffic(lanes, rand, lateGroup);
+    buildStorefronts(buildings, rand, lateGroup);
+    const traffic = buildTraffic(roads, signals, rand, lateGroup);
+    const people = buildPedestrians(cityBlocks, rand, lateGroup);
     const sky = buildSkyTraffic(center, downtown, radius, bounds.maxHeight, outskirts.reach, rand);
 
     const labels = buildLabels(districts);
@@ -511,6 +535,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       lateGroup,
       beacons: beacons || !!outskirts.bridge,
       traffic,
+      signals,
+      people,
+      boats,
       sky,
       ...towers,
     };
@@ -613,15 +640,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return mesh;
   }
 
-  /** District slabs with a pale kerb, plus slightly raised neighbourhood blocks. */
-  function buildPlots(districts, blocks) {
-    const around = (x, z, w, d, pad, y1) => ({ x: x - pad, z: z - pad, w: w + pad * 2, d: d + pad * 2, y0: 0, y1 });
-    addSlabs(districts.map((d) => around(d.x, d.y, d.width, d.depth, SLAB_PAD + KERB_WIDTH, SLAB_HEIGHT * 0.75)), kerbMaterial);
-    addSlabs(districts.map((d) => around(d.x, d.y, d.width, d.depth, SLAB_PAD, SLAB_HEIGHT)), blockMaterial);
-    addSlabs(
-      blocks.map((b) => around(b.x, b.y, b.width, b.depth, INNER_SLAB_PAD, SLAB_HEIGHT + INNER_SLAB_RISE * b.level)),
-      innerBlockMaterial
-    );
+  /** Every city block: a raised pavement with a pale kerb, and the lot inside. */
+  function buildPlots(cityBlocks) {
+    const around = (b, pad, y1) => ({ x: b.x - pad, z: b.y - pad, w: b.width + pad * 2, d: b.depth + pad * 2, y0: 0, y1 });
+    addSlabs(cityBlocks.map((b) => around(b, SIDEWALK, SLAB_HEIGHT * 0.8)), kerbMaterial);
+    addSlabs(cityBlocks.map((b) => around(b, SIDEWALK - KERB_WIDTH, SLAB_HEIGHT)), sidewalkMaterial);
+    addSlabs(cityBlocks.map((b) => around(b, 0.05, SLAB_HEIGHT + 0.02)), blockMaterial);
   }
 
   /**
@@ -660,7 +684,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * Leftover lots: one plaza with a fountain near downtown, some parking
    * lots, and parks with trees for the rest.
    */
-  function buildLots(parks, downtown, radius, rand, trees, lateParent) {
+  function buildLots(parks, downtown, radius, rand, trees, lateParent, parkedCars) {
     const inset = 0.8;
     const lots = parks
       .filter((p) => p.width > inset * 2 + 2 && p.depth > inset * 2 + 2)
@@ -763,8 +787,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Parking: painted bays in rows either side of an aisle, most of them taken.
     const stripes = [];
-    const parked = [];
-    const parkedColors = [];
     const BAY = 2.6;
     const BAY_DEPTH = 5;
     const AISLE = 6;
@@ -790,17 +812,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             if (i === bays || rand() > 0.68) continue;
             const [px, pz] = toWorld(start + (i + 0.5) * BAY, rowStart + BAY_DEPTH / 2);
             const heading = (alongX ? Math.PI / 2 : 0) + (rand() < 0.5 ? Math.PI : 0) + (rand() - 0.5) * 0.08;
-            parked.push(placeMatrix(px, PARK_HEIGHT, pz, 1, 1, 1, heading));
-            parkedColors.push(new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]));
+            parkedCars.add(px, PARK_HEIGHT, pz, heading, rand);
           }
         }
         c += pair + AISLE;
       }
     }
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, stripes);
-    addInstanced(carBodyGeometry(), carMaterial, parked, { colors: parkedColors, castShadow: true, parent: lateParent });
-    addInstanced(carGlassGeometry(), carGlassMaterial, parked, { parent: lateParent });
-    addInstanced(carWheelGeometry(), tyreMaterial, parked, { parent: lateParent });
   }
 
   /**
@@ -1006,72 +1024,193 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
   }
 
-  /** Low-rise suburbs: houses with pitched roofs and the odd lit window. */
-  function buildHouses(houses, trees, outskirtsTrees, rand) {
+  /**
+   * Suburban homes, each on its own lot facing the street: lawn, house with
+   * framed windows (some lit), front door and porch light, gable or hip roof,
+   * often a garage with a driveway (and a car on it), back-garden fence and
+   * the odd pool. Low apartment blocks get flat roofs and rows of windows.
+   */
+  function buildHouses(houses, trees, outskirtsTrees, rand, parked) {
     for (const t of outskirtsTrees) trees.add(t.x, 0, t.z, t.s, rand);
     if (!houses.length) return;
-
-    const walls = [];
-    const wallColors = [];
-    const roofs = [];
-    const roofColors = [];
-    const windows = [];
-    const chimneys = [];
-    const doors = [];
+    const P = {
+      lawn: [], lawnC: [], walls: [], wallC: [], gable: [], gableC: [], hip: [], hipC: [], flat: [],
+      chimney: [], door: [], porch: [], frame: [], win: [], winC: [], garageDoor: [],
+      drive: [], fence: [], fenceC: [], pool: [], deck: [],
+    };
     for (const h of houses) {
-      const w = h.turn ? h.d : h.w;
-      const d = h.turn ? h.w : h.d;
-      walls.push(boxMatrix(h.x, 0, h.z, w, h.h, d));
-      wallColors.push(new THREE.Color(HOUSE_COLORS[Math.floor(h.tone * HOUSE_COLORS.length)]));
-      if (!h.flat) {
-        // Prism geometry has its ridge along z, 1.5 tall and ~1.73 wide.
-        const roofH = Math.min(h.w, h.d) * 0.32;
-        const heading = h.turn ? Math.PI / 2 : 0;
-        roofs.push(placeMatrix(h.x, h.h, h.z, (h.w * 1.08) / 1.732, roofH / 1.5, h.d * 1.06, heading));
-        roofColors.push(new THREE.Color(ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)]));
-        if (rand() < 0.5) {
-          // A chimney poking through one slope of the roof.
-          const ox = h.w * 0.24 * (rand() < 0.5 ? -1 : 1);
-          const oz = h.d * (rand() - 0.5) * 0.5;
-          const c = Math.cos(heading);
-          const n = Math.sin(heading);
-          chimneys.push(boxMatrix(h.x + ox * c + oz * n, h.h + roofH * 0.2, h.z - ox * n + oz * c, 0.36, roofH * 0.4 + 0.5, 0.36));
+      const c = Math.cos(h.heading);
+      const n = Math.sin(h.heading);
+      // Local (lx, lz) to world; local +z faces the street.
+      const at = (lx, lz) => [h.x + lx * c + lz * n, h.z - lx * n + lz * c];
+      const put = (list, lx, y, lz, w, hh, d, turn = 0) => {
+        const [x, z] = at(lx, lz);
+        list.push(placeMatrix(x, y, z, w, hh, d, h.heading + turn));
+      };
+      const front = h.d / 2;
+      const backDepth = h.lotD - h.d - h.setback;
+      const lotMid = (front + h.setback - (front + backDepth)) / 2;
+      const g = h.garage;
+      const bodyX = g ? -g * 1.5 : 0;
+
+      put(P.lawn, 0, 0, lotMid, h.lotW, 0.05, h.lotD);
+      P.lawnC.push(new THREE.Color(LAWN_COLORS[Math.floor(rand() * LAWN_COLORS.length)]));
+      put(P.walls, bodyX, 0, 0, h.w, h.h, h.d);
+      const wallColor = new THREE.Color(HOUSE_COLORS[Math.floor(h.tone * HOUSE_COLORS.length)]);
+      P.wallC.push(wallColor);
+
+      // Roof.
+      const roofColor = new THREE.Color(ROOF_COLORS[Math.floor(h.roofTone * ROOF_COLORS.length)]);
+      if (h.roof === 'flat') {
+        put(P.flat, bodyX, h.h, 0, h.w + 0.2, 0.25, h.d + 0.2);
+      } else {
+        const roofH = Math.min(h.w, h.d) * (h.roof === 'hip' ? 0.36 : 0.42);
+        put(h.roof === 'hip' ? P.hip : P.gable, bodyX, h.h - 0.02, 0, h.w + 0.5, roofH, h.d + 0.55);
+        (h.roof === 'hip' ? P.hipC : P.gableC).push(roofColor);
+        if (rand() < 0.4) put(P.chimney, bodyX + h.w * 0.28 * (rand() < 0.5 ? -1 : 1), h.h, -h.d * 0.12, 0.42, roofH * 0.85 + 0.5, 0.42);
+      }
+
+      // Garage, its door, and a driveway to the street (with a car, often).
+      if (g) {
+        const gx = g * (h.w / 2);
+        put(P.walls, gx, 0, front - 1.7, 3, 1.75, 3.4);
+        P.wallC.push(wallColor);
+        put(P.gable, gx, 1.73, front - 1.7, 3.4, 0.75, 3.7);
+        P.gableC.push(roofColor);
+        put(P.garageDoor, gx, 0.05, front + 0.02, 2.3, 1.35, 0.06);
+        put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.07, h.setback + 1.6);
+        if (h.car) {
+          const [x, z] = at(gx, front + h.setback * 0.55);
+          parked.add(x, 0.07, z, h.heading - Math.PI / 2 + (rand() < 0.5 ? Math.PI : 0), rand);
         }
       }
-      // A front door on one long side.
-      const front = rand() < 0.5 ? 1 : -1;
-      doors.push(h.turn ? boxMatrix(h.x + front * (w / 2 + 0.02), 0, h.z, 0.06, 0.95, 0.5) : boxMatrix(h.x, 0, h.z + front * (d / 2 + 0.02), 0.5, 0.95, 0.06));
-      const count = h.flat ? 2 + Math.floor(rand() * 4) : h.lit;
-      for (let i = 0; i < count; i++) {
-        const face = Math.floor(rand() * 4);
-        const y = h.flat ? 0.8 + rand() * (h.h - 1.6) : h.h * (0.35 + rand() * 0.25);
-        const slide = (rand() - 0.5) * 0.6;
-        let x = h.x;
-        let z = h.z;
-        let ww = 0.55;
-        let wd = 0.55;
-        if (face < 2) {
-          z += (face === 0 ? 1 : -1) * (d / 2 + 0.02);
-          x += slide * w;
-          wd = 0.06;
-        } else {
-          x += (face === 2 ? 1 : -1) * (w / 2 + 0.02);
-          z += slide * d;
-          ww = 0.06;
+      // Front door, step and porch light; path to the pavement.
+      const doorX = bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
+      put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
+      put(P.drive, doorX, 0, front + 0.45, 1.1, 0.12, 0.8);
+      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.06, h.setback + 0.4);
+      if (h.lit > 0.25) put(P.porch, doorX + 0.5, 1.15, front + 0.06, 0.12, 0.16, 0.08);
+
+      // Windows on every face, storey by storey, some warmly lit.
+      const storeys = Math.max(1, Math.floor(h.h / 1.5));
+      const litChance = 0.25 + h.lit * 0.5;
+      const addWindow = (lx, y, lz, alongX) => {
+        const [fw, fd] = alongX ? [0.78, 0.05] : [0.05, 0.78];
+        put(P.frame, lx, y - 0.04, lz, fw, 0.76, fd);
+        const [ww, wd] = alongX ? [0.62, 0.07] : [0.07, 0.62];
+        put(P.win, lx, y, lz, ww, 0.6, wd);
+        P.winC.push(rand() < litChance ? WINDOW_LIT[Math.floor(rand() * WINDOW_LIT.length)] : WINDOW_DARK);
+      };
+      for (let k = 0; k < storeys; k++) {
+        const y = 0.55 + k * 1.5;
+        const across = Math.max(1, Math.round(h.w / 1.6));
+        for (let i = 0; i < across; i++) {
+          const lx = bodyX - h.w / 2 + (h.w * (i + 0.5)) / across;
+          if (k > 0 || Math.abs(lx - doorX) > 0.7) addWindow(lx, y, front + 0.01, true);
+          addWindow(lx, y, -front - 0.01, true);
         }
-        windows.push(boxMatrix(x, y, z, ww, 0.5, wd));
+        for (const side of [-1, 1]) {
+          if (g && side === g) continue; // the garage covers that side
+          addWindow(bodyX + side * (h.w / 2 + 0.01), y, 0, false);
+        }
+      }
+
+      // Back garden: fence, pool and deck.
+      const backZ = -(front + backDepth);
+      if (h.fence) {
+        const fc = new THREE.Color(rand() < 0.5 ? '#c9c2b2' : '#6e5440');
+        put(P.fence, 0, 0, backZ + 0.05, h.lotW, 0.75, 0.08);
+        put(P.fence, -h.lotW / 2 + 0.05, 0, (backZ - front) / 2, 0.08, 0.75, backDepth + 0.1);
+        put(P.fence, h.lotW / 2 - 0.05, 0, (backZ - front) / 2, 0.08, 0.75, backDepth + 0.1);
+        P.fenceC.push(fc, fc, fc);
+      }
+      if (h.pool && backDepth > 4.5) {
+        const pz = -front - 1 - Math.min(backDepth - 2, 3.2) / 2 - 0.3;
+        put(P.deck, bodyX, 0, pz, 4.4, 0.08, 3.1);
+        put(P.pool, bodyX, 0.02, pz, 3.4, 0.08, 2.1);
       }
     }
-    addInstanced(unitBox(), houseMaterial, walls, { colors: wallColors, castShadow: true, receiveShadow: true });
-    addInstanced(
-      new THREE.CylinderGeometry(1, 1, 1, 3).rotateX(-Math.PI / 2).translate(0, 0.5, 0),
-      roofMaterial,
-      roofs,
-      { colors: roofColors }
-    );
-    addInstanced(unitBox(), houseWindowMaterial, windows);
-    addInstanced(unitBox(), roofMaterial, chimneys, { colors: chimneys.map(() => new THREE.Color('#5a4a44')), castShadow: true });
-    addInstanced(unitBox(), woodMaterial, doors);
+
+    const late = { castShadow: true, receiveShadow: true };
+    addInstanced(unitBox(), lawnMaterial, P.lawn, { colors: P.lawnC, receiveShadow: true });
+    addInstanced(unitBox(), houseMaterial, P.walls, { colors: P.wallC, ...late });
+    const gableG = createGableRoof();
+    const hipG = createHipRoof();
+    addInstanced(gableG, roofMaterial, P.gable, { colors: P.gableC, ...late });
+    addInstanced(hipG, roofMaterial, P.hip, { colors: P.hipC, ...late });
+    addInstanced(unitBox(), parapetMaterial, P.flat, { colors: P.flat.map(() => new THREE.Color('#5d6370')), ...late });
+    addInstanced(unitBox(), brickMaterial, P.chimney, { castShadow: true });
+    addInstanced(unitBox(), woodMaterial, P.door);
+    addInstanced(unitBox(), porchMaterial, P.porch);
+    addInstanced(unitBox(), trimMaterial, P.frame);
+    addInstanced(unitBox(), houseWindowMaterial, P.win, { colors: P.winC });
+    addInstanced(unitBox(), garageDoorMaterial, P.garageDoor);
+    addInstanced(unitBox(), concreteMaterial, P.drive, { receiveShadow: true });
+    addInstanced(unitBox(), houseMaterial, P.fence, { colors: P.fenceC, castShadow: true });
+    addInstanced(unitBox(), poolWaterMaterial, P.pool);
+    addInstanced(unitBox(), concreteMaterial, P.deck, { receiveShadow: true });
+  }
+
+  /** Boats cruising the river with their lights on, well clear of the bridge. */
+  function buildBoats({ river, bridge }, rand, parent) {
+    if (!river) return null;
+    const { axis, samples } = river;
+    const a0 = samples[0].a;
+    const stepA = samples[1].a - a0;
+    const mid = (a) => {
+      const f = THREE.MathUtils.clamp((a - a0) / stepA, 0, samples.length - 1.001);
+      const i = Math.floor(f);
+      const t = f - i;
+      const s0 = samples[i];
+      const s1 = samples[i + 1];
+      return { near: s0.near + (s1.near - s0.near) * t, far: s0.far + (s1.far - s0.far) * t };
+    };
+    const bridgeAt = bridge ? (axis === 'x' ? (bridge.z1 + bridge.z2) / 2 : (bridge.x1 + bridge.x2) / 2) : 0;
+    const count = 3 + Math.floor(rand() * 4);
+    const boats = [];
+    for (let i = 0; i < count; i++) {
+      const side = rand() < 0.5 ? -1 : 1;
+      const from = bridgeAt + side * 30;
+      const to = bridgeAt + side * (260 + rand() * 300);
+      boats.push({ from: Math.min(from, to), to: Math.max(from, to), a: 0, lane: 0.3 + rand() * 0.4, v: (3 + rand() * 3) * (rand() < 0.5 ? 1 : -1), phase: rand() * 10 });
+      const b = boats[boats.length - 1];
+      b.a = b.from + rand() * (b.to - b.from);
+    }
+    const model = createBoatModel();
+    const blank = boats.map(() => new THREE.Matrix4());
+    const hulls = addInstanced(model.hull, boatMaterial, blank, { colors: boats.map(() => new THREE.Color(rand() < 0.6 ? '#e8e6df' : '#2d3a52')), castShadow: true, parent });
+    const lights = addInstanced(model.windows, houseWindowMaterial, blank, { colors: boats.map(() => WINDOW_LIT[0]), parent });
+    for (const m of [hulls, lights]) {
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.frustumCulled = false;
+    }
+    function update(delta, now) {
+      boats.forEach((b, i) => {
+        b.a += b.v * delta;
+        if (b.a > b.to) b.a = b.from;
+        if (b.a < b.from) b.a = b.to;
+        const banks = mid(b.a);
+        const ahead = mid(b.a + Math.sign(b.v) * 4);
+        const c = banks.near + (banks.far - banks.near) * b.lane;
+        const c2 = ahead.near + (ahead.far - ahead.near) * b.lane;
+        const [x, z] = axis === 'x' ? [c, b.a] : [b.a, c];
+        const [x2, z2] = axis === 'x' ? [c2, b.a + Math.sign(b.v) * 4] : [b.a + Math.sign(b.v) * 4, c2];
+        // Slip in and out of view at the ends of the run.
+        const edge = Math.min(b.a - b.from, b.to - b.a);
+        const sc = smooth(THREE.MathUtils.clamp(edge / 12, 0, 1));
+        tmpMatrix.compose(
+          tmpVec.set(x, WATER_LEVEL - 0.25 + Math.sin(now * 1.3 + b.phase) * 0.05, z),
+          tmpQuat.setFromAxisAngle(Y_AXIS, Math.atan2(-(z2 - z), x2 - x)),
+          tmpScale.set(sc, sc, sc)
+        );
+        hulls.setMatrixAt(i, tmpMatrix);
+        lights.setMatrixAt(i, tmpMatrix);
+      });
+      hulls.instanceMatrix.needsUpdate = true;
+      lights.instanceMatrix.needsUpdate = true;
+    }
+    update(0, 0);
+    return { update };
   }
 
   /**
@@ -1210,71 +1349,193 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
   /**
-   * Lane markings and street lamps down every street. A street may carry
-   * options: `lamps` (spacing, 0 for none), `dashes`, `cars` (whether traffic
-   * uses it) and `elev` (road height, for the bridge). Returns drivable lanes
-   * and the lamp positions.
+   * Dresses the road network. Outside the paved city core every road gets
+   * an asphalt surface (plus pavements along suburban streets and turning
+   * circles at cul-de-sacs); everywhere: centre-line dashes, zebra
+   * crossings and traffic lights at signalled junctions, and street lamps
+   * whose arms reach out over the road. Returns the lamp positions.
    */
-  function buildStreets(streets) {
-    const half = DISTRICT_GAP / 2;
-    const dashes = [];
-    const lamps = [];
-    const lampPoints = [];
-    const lanes = [];
-    const trim = half + 1;
-    const lampOffset = half - 1.9;
+  function buildStreets(roads, core, culs, rand) {
+    const { nodes, edges } = roads;
+    const inCore = (x, z) => x > core.minX + 2 && x < core.maxX - 2 && z > core.minZ + 2 && z < core.maxZ - 2;
+    const headingOf = (ux, uz) => Math.atan2(-uz, ux);
+    const clearAt = (e, node) => Math.min(nodes[node].width * 0.5 + 0.6, e.len * 0.45);
 
-    for (const [x1, z1, x2, z2, opts = {}] of streets) {
-      const { lamps: lampSpacing = LAMP_SPACING, dashes: withDashes = true, cars = true, elev = 0 } = opts;
-      const horizontal = Math.abs(z1 - z2) < 1e-6;
-      const length = horizontal ? x2 - x1 : z2 - z1;
-      if (cars && length > DISTRICT_GAP) lanes.push({ x1, z1, horizontal, length, elev });
-
-      const usable = length - trim * 2;
-      if (usable <= DASH_LENGTH) continue;
-
-      if (withDashes) {
-        const step = DASH_LENGTH + DASH_GAP;
-        const count = Math.floor((usable + DASH_GAP) / step);
-        const startOffset = trim + (usable - (count * step - DASH_GAP)) / 2;
-        for (let i = 0; i < count; i++) {
-          const t = startOffset + i * step + DASH_LENGTH / 2;
-          dashes.push(
-            horizontal
-              ? boxMatrix(x1 + t, elev + 0.02, z1, DASH_LENGTH, 1, DASH_WIDTH)
-              : boxMatrix(x1, elev + 0.02, z1 + t, DASH_WIDTH, 1, DASH_LENGTH)
-          );
+    // Surfaces: one merged mesh for strips, junction patches and pavements.
+    const surface = [];
+    const walks = [];
+    const quad = (list, ax, az, bx, bz, half, y) => {
+      const nx = -(bz - az);
+      const nz = bx - ax;
+      const l = Math.hypot(nx, nz) || 1;
+      const ox = (nx / l) * half;
+      const oz = (nz / l) * half;
+      list.push(ax - ox, y, az - oz, bx + ox, y, bz + oz, bx - ox, y, bz - oz, ax - ox, y, az - oz, ax + ox, y, az + oz, bx + ox, y, bz + oz);
+    };
+    const disc = (list, cx, cz, r, y, segs = 18) => {
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        list.push(cx, y, cz, cx + Math.cos(a1) * r, y, cz + Math.sin(a1) * r, cx + Math.cos(a0) * r, y, cz + Math.sin(a0) * r);
+      }
+    };
+    for (const e of edges) {
+      if (e.elev) continue;
+      const mx = (e.x1 + e.x2) / 2;
+      const mz = (e.z1 + e.z2) / 2;
+      if (inCore(mx, mz)) continue;
+      quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.04);
+      if (e.kind === 'local' || e.kind === 'collector') {
+        const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
+        const cb = nodes[e.b].edges.length > 1 ? clearAt(e, e.b) + 0.8 : 0;
+        if (e.len - ca - cb > 1) {
+          for (const side of [-1, 1]) {
+            const ox = -e.dz * side * (e.width / 2 + 0.75);
+            const oz = e.dx * side * (e.width / 2 + 0.75);
+            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.08);
+          }
         }
       }
+    }
+    nodes.forEach((n) => {
+      if (!inCore(n.x, n.z) && n.edges.length > 1) disc(surface, n.x, n.z, n.width / 2, 0.041);
+    });
+    for (const c of culs) disc(surface, c.x + c.ux * 1.5, c.z + c.uz * 1.5, 7, 0.042, 24);
+    const toMesh = (list, material) => {
+      if (!list.length) return;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, material);
+      m.receiveShadow = true;
+      cityGroup.add(m);
+    };
+    toMesh(surface, roadMaterial);
+    toMesh(walks, sidewalkMaterial);
 
-      if (!lampSpacing) continue;
-      const lampCount = Math.max(1, Math.floor(usable / lampSpacing));
-      for (let i = 0; i <= lampCount; i++) {
-        const t = trim + (usable * i) / lampCount;
-        // Alternate sides so the street reads as lit on both kerbs.
-        const side = i % 2 === 0 ? 1 : -1;
-        const [lx, lz] = horizontal ? [x1 + t, z1 + lampOffset * side] : [x1 + lampOffset * side, z1 + t];
-        // The arm reaches out over the road.
-        const heading = horizontal ? (side * Math.PI) / 2 : side > 0 ? Math.PI : 0;
-        lamps.push(placeMatrix(lx, elev, lz, 1, 1, 1, heading));
-        lampPoints.push({ x: lx, z: lz });
+    // Markings: centre dashes, and zebra crossings where there are signals.
+    const dashes = [];
+    const zebras = [];
+    for (const e of edges) {
+      if (!e.dashes) continue;
+      const ca = clearAt(e, e.a) + 1;
+      const cb = clearAt(e, e.b) + 1;
+      const usable = e.len - ca - cb;
+      if (usable <= DASH_LENGTH) continue;
+      const stepLen = DASH_LENGTH + DASH_GAP;
+      const count = Math.floor((usable + DASH_GAP) / stepLen);
+      const start = ca + (usable - (count * stepLen - DASH_GAP)) / 2;
+      const h = headingOf(e.dx, e.dz);
+      for (let i = 0; i < count; i++) {
+        const t = start + i * stepLen + DASH_LENGTH / 2;
+        const y = (e.elev || 0.05) + 0.02;
+        dashes.push(placeMatrix(e.x1 + e.dx * t, y, e.z1 + e.dz * t, DASH_LENGTH, 1, DASH_WIDTH, h));
       }
     }
 
+    // Traffic lights: a pole on the near right corner of every approach, its
+    // arm out over the lane, the lamps facing oncoming traffic.
+    const lampModel = createStreetLampModel();
+    const signalHeads = [];
+    const signalGroups = new Map();
+    nodes.forEach((n, ni) => {
+      if (!(n.signal >= 0)) return;
+      for (const ei of n.edges) {
+        const e = edges[ei];
+        const toward = e.b === ni ? 1 : -1;
+        const ux = e.dx * toward;
+        const uz = e.dz * toward;
+        const rx = -uz;
+        const rz = ux;
+        const cl = clearAt(e, ni);
+        // Crossing just before the junction.
+        const stripes = Math.max(3, Math.floor((e.width - 2.4) / 0.95));
+        for (let k = 0; k < stripes; k++) {
+          const across = (k - (stripes - 1) / 2) * 0.95;
+          zebras.push(placeMatrix(n.x - ux * (cl - 1.2) + rx * across, 0.06, n.z - uz * (cl - 1.2) + rz * across, 2.1, 1, 0.48, headingOf(ux, uz)));
+        }
+        const off = Math.min(2, Math.max(0.95, e.width * 0.15));
+        const kerb = e.width / 2 - 0.45;
+        const reach = Math.max(0.9, Math.round((kerb - off) * 2) / 2);
+        if (!signalGroups.has(reach)) signalGroups.set(reach, { model: createSignalModel(reach), frames: [], heads: [] });
+        const group = signalGroups.get(reach);
+        const px = n.x - ux * (cl + 0.6) + rx * kerb;
+        const pz = n.z - uz * (cl + 0.6) + rz * kerb;
+        const heading = Math.atan2(ux, uz);
+        const frame = placeMatrix(px, SLAB_HEIGHT * 0.8, pz, 1, 1, 1, heading);
+        group.frames.push(frame);
+        const head = { signal: n.signal, ux, uz, lamps: [] };
+        for (const at of group.model.lampsAt) {
+          head.lamps.push(new THREE.Matrix4().makeTranslation(at.x, at.y, at.z).premultiply(frame));
+        }
+        group.heads.push(head);
+        signalHeads.push(head);
+      }
+    });
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, dashes);
-    addInstanced(
-      mergeGeometries([
-        new THREE.CylinderGeometry(0.2, 0.24, 0.35, 8).translate(0, 0.175, 0),
-        new THREE.CylinderGeometry(0.07, 0.11, 3.5, 8).translate(0, 1.75, 0),
-        new THREE.BoxGeometry(1.25, 0.08, 0.08).translate(0.58, 3.42, 0),
-      ]),
-      poleMaterial,
-      lamps,
-      { castShadow: true }
-    );
-    addInstanced(new THREE.BoxGeometry(0.62, 0.13, 0.32).translate(1.15, 3.4, 0), lampMaterial, lamps);
-    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.03, 0), poolMaterial, lamps);
-    return { lanes, lampPoints };
+    addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), zebraMaterial, zebras);
+    const signalLamps = [];
+    for (const group of signalGroups.values()) {
+      addInstanced(group.model.frame, poleMaterial, group.frames, { castShadow: true });
+      const mats = group.heads.flatMap((h) => h.lamps);
+      const mesh = addInstanced(group.model.lamp, signalLampMaterial, mats, { colors: mats.map(() => new THREE.Color(0, 0, 0)) });
+      if (mesh) signalLamps.push({ mesh, heads: group.heads });
+    }
+    signalState.lamps = signalLamps;
+
+    // Street lamps: staggered down both sides, arms reaching over the road.
+    const lamps = [];
+    const lampPoints = [];
+    for (const e of edges) {
+      if (!e.lamps) continue;
+      const city = inCore((e.x1 + e.x2) / 2, (e.z1 + e.z2) / 2);
+      const ca = clearAt(e, e.a) + 2;
+      const cb = clearAt(e, e.b) + 2;
+      const usable = e.len - ca - cb;
+      if (usable < 2) continue;
+      const count = Math.max(1, Math.floor(usable / e.lamps));
+      const off = city ? e.width / 2 - 0.6 : e.width / 2 + 0.9;
+      const lift = city ? SLAB_HEIGHT * 0.8 : 0;
+      for (let i = 0; i <= count; i++) {
+        if (!city && i % 2 === 1) continue; // suburban streets: one side only
+        const t = ca + (usable * i) / count;
+        const side = i % 2 === 0 ? 1 : -1;
+        const rx = -e.dz * side;
+        const rz = e.dx * side;
+        const lx = e.x1 + e.dx * t + rx * off;
+        const lz = e.z1 + e.dz * t + rz * off;
+        lamps.push(placeMatrix(lx, (e.elev || 0) + lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
+        lampPoints.push({ x: lx - rx * 1.15, z: lz - rz * 1.15 });
+      }
+    }
+    addInstanced(lampModel.pole, poleMaterial, lamps, { castShadow: true });
+    addInstanced(lampModel.head, lampMaterial, lamps);
+    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.06, 0), poolMaterial, lamps);
+    return { lampPoints };
+  }
+
+  // Traffic-light lamp state, refreshed a few times a second.
+  const signalState = { lamps: [], last: -1 };
+  const SIGNAL_ON = {
+    red: new THREE.Color('#ff2b1c').multiplyScalar(5),
+    amber: new THREE.Color('#ffb020').multiplyScalar(5),
+    green: new THREE.Color('#2bff7a').multiplyScalar(4),
+  };
+  const SIGNAL_OFF = [new THREE.Color('#3a0f0c'), new THREE.Color('#3a2a0c'), new THREE.Color('#0c3a1d')];
+  function updateSignals(now) {
+    if (!city?.signals?.length || now - signalState.last < 0.25) return;
+    signalState.last = now;
+    const { signals } = city;
+    const stateOf = trafficSignal;
+    for (const { mesh, heads } of signalState.lamps) {
+      let k = 0;
+      for (const head of heads) {
+        const state = stateOf(signals[head.signal], head.ux, head.uz, now);
+        const order = ['red', 'amber', 'green'];
+        for (let i = 0; i < 3; i++) mesh.setColorAt(k++, order[i] === state ? SIGNAL_ON[state] : SIGNAL_OFF[i]);
+      }
+      mesh.instanceColor.needsUpdate = true;
+    }
   }
 
   /**
@@ -1374,6 +1635,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   /** Water tanks, AC units, and antennas with aircraft beacons on the tallest. */
   function buildRooftops(buildings, rand, parent) {
     const tanks = [];
+    const spires = [];
     const boxes = [];
     const antennas = [];
     const beacons = [];
@@ -1392,18 +1654,26 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const roof = SLAB_HEIGHT + b.height;
 
       if (withAntenna.has(i)) {
-        const h = Math.min(9, 2 + b.height * 0.16);
-        antennas.push(boxMatrix(cx, roof, cz, 1, h, 1));
-        beacons.push(boxMatrix(cx, roof + h, cz, 1, 1, 1));
+        if (b.height > 24 && rw > 2.4 && rand() < 0.6) {
+          // A stepped crown and spire on the very tallest.
+          const h = Math.min(16, 4 + b.height * 0.22);
+          spires.push(boxMatrix(cx, roof, cz, rw * 0.9, h, rd * 0.9));
+          beacons.push(boxMatrix(cx, roof + h, cz, 1, 1, 1));
+        } else {
+          const h = Math.min(9, 2 + b.height * 0.16);
+          antennas.push(boxMatrix(cx, roof, cz, 1, h, 1));
+          beacons.push(boxMatrix(cx, roof + h, cz, 1, 1, 1));
+        }
         return;
       }
       if (rw < 2 || rd < 2) return;
 
       const place = (w, d) => [cx + (rand() - 0.5) * (rw - w - 0.5), cz + (rand() - 0.5) * (rd - d - 0.5)];
-      if (rand() < 0.26) {
-        const r = Math.min(rw, rd) * (0.1 + rand() * 0.05);
-        const [x, z] = place(r * 2, r * 2);
-        tanks.push(boxMatrix(x, roof, z, r, r * 2.4, r));
+      if (rand() < 0.3) {
+        // Water towers on legs, like on old city roofs.
+        const r = Math.min(rw, rd) * (0.2 + rand() * 0.1);
+        const [x, z] = place(r, r);
+        tanks.push(boxMatrix(x, roof, z, r, r * 1.5, r));
       }
       const units = Math.floor(rand() * 3);
       for (let u = 0; u < units; u++) {
@@ -1416,7 +1686,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const tankColor = new THREE.Color('#4b4038');
     const boxColor = new THREE.Color('#4a5160');
-    addInstanced(new THREE.CylinderGeometry(1, 1, 1, 10).translate(0, 0.5, 0), propMaterial, tanks, {
+    addInstanced(createSpire(), parapetMaterial, spires, { colors: spires.map(() => new THREE.Color('#8f97a8')), castShadow: true, parent });
+    addInstanced(createWaterTower(), propMaterial, tanks, {
       colors: tanks.map(() => tankColor),
       castShadow: true,
       parent,
@@ -1427,85 +1698,163 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return beacons.length > 0;
   }
 
-  /** Cars on the right-hand side of each street, with head- and taillights. */
-  function buildTraffic(lanes, rand, parent) {
-    const total = lanes.reduce((s, l) => s + l.length, 0);
-    const count = Math.min(MAX_CARS, Math.round(total / 22));
-    if (!count) return null;
-
-    const cars = [];
-    for (let i = 0; i < count; i++) {
-      // Pick a street weighted by length.
-      let r = rand() * total;
-      let lane = lanes[0];
-      for (const l of lanes) {
-        r -= l.length;
-        if (r <= 0) {
-          lane = l;
-          break;
-        }
+  /**
+   * Street-level life on low and mid-rise buildings that face a street: a
+   * coloured awning over the shopfront and a glowing sign above it.
+   */
+  function buildStorefronts(buildings, rand, parent) {
+    const awnings = [];
+    const awningC = [];
+    const signs = [];
+    const signC = [];
+    for (const b of buildings) {
+      if (!b.front || b.height > 30 || b.width < 2.2 || rand() > 0.45) continue;
+      const face = b.front < 0 ? b.y : b.y + b.depth;
+      const out = b.front; // +1 sticks out towards +z
+      const cx = b.x + b.width / 2;
+      const w = b.width * (0.55 + rand() * 0.3);
+      awnings.push(placeMatrix(cx, SLAB_HEIGHT + 0.95, face + out * 0.36, w, 0.1, 0.72));
+      awningC.push(new THREE.Color(AWNING_COLORS[Math.floor(rand() * AWNING_COLORS.length)]));
+      if (b.height > 2.4) {
+        signs.push(placeMatrix(cx + (rand() - 0.5) * (b.width - w) * 0.5, SLAB_HEIGHT + 1.2, face + out * 0.05, w * (0.45 + rand() * 0.35), 0.3, 0.08));
+        signC.push(SIGN_COLORS[Math.floor(rand() * SIGN_COLORS.length)]);
       }
-      cars.push({ lane, dir: rand() < 0.5 ? 1 : -1, speed: 6 + rand() * 7, t: rand() * lane.length });
     }
-
-    const body = carBodyGeometry();
-    const head = mergeGeometries([
-      new THREE.BoxGeometry(0.06, 0.12, 0.22).translate(1.06, 0.48, 0.3),
-      new THREE.BoxGeometry(0.06, 0.12, 0.22).translate(1.06, 0.48, -0.3),
-    ]);
-    const tail = mergeGeometries([
-      new THREE.BoxGeometry(0.06, 0.1, 0.26).translate(-1.06, 0.5, 0.3),
-      new THREE.BoxGeometry(0.06, 0.1, 0.26).translate(-1.06, 0.5, -0.3),
-    ]);
-    const blank = cars.map(() => new THREE.Matrix4());
-    const colors = cars.map(() => new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]));
-
-    const meshes = [
-      addInstanced(body, carMaterial, blank, { colors, castShadow: true, parent }),
-      addInstanced(head, headlightMaterial, blank, { parent }),
-      addInstanced(tail, taillightMaterial, blank, { parent }),
-      addInstanced(carGlassGeometry(), carGlassMaterial, blank, { parent }),
-      addInstanced(carWheelGeometry(), tyreMaterial, blank, { parent }),
-    ];
-    for (const m of meshes) {
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      m.frustumCulled = false; // cars move, so the cached bounds would go stale
-    }
-
-    const traffic = { cars, meshes };
-    updateTraffic(traffic, 0);
-    return traffic;
+    addInstanced(unitBox(), clothMaterial, awnings, { colors: awningC, castShadow: true, parent });
+    addInstanced(unitBox(), houseWindowMaterial, signs, { colors: signC, parent });
   }
 
-  function updateTraffic(traffic, delta) {
-    const fade = DISTRICT_GAP / 2;
-    traffic.cars.forEach((car, i) => {
-      const { lane } = car;
-      car.t = (car.t + car.speed * delta) % lane.length;
-      const along = car.dir > 0 ? car.t : lane.length - car.t;
-
-      // Drive on the right of the direction of travel; shrink away at the
-      // ends of the street so cars don't pop in the middle of intersections.
-      let x;
-      let z;
-      let heading;
-      const y = lane.elev;
-      if (lane.horizontal) {
-        x = lane.x1 + along;
-        z = lane.z1 + LANE_OFFSET * car.dir;
-        heading = car.dir > 0 ? 0 : Math.PI;
-      } else {
-        x = lane.x1 - LANE_OFFSET * car.dir;
-        z = lane.z1 + along;
-        heading = car.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
-      }
-      const edge = Math.min(car.t, lane.length - car.t);
-      const s = smooth(THREE.MathUtils.clamp((edge - fade) / 3, 0, 1));
-
-      placeMatrix(x, y, z, s, s, s, heading, tmpMatrix);
-      for (const m of traffic.meshes) m.setMatrixAt(i, tmpMatrix);
+  /**
+   * Vehicles driving the road network (traffic.js does the driving): saloons,
+   * SUVs, vans and the odd bus, each type one set of instanced parts.
+   */
+  function buildTraffic(roads, signals, rand, parent) {
+    const total = roads.edges.reduce((s, e) => s + (e.cars ? e.len : 0), 0);
+    const count = Math.min(MAX_CARS, Math.round(total / 26));
+    const kinds = ['sedan', 'suv', 'van', 'bus'];
+    const sim = createTraffic(roads, signals, rand, {
+      count,
+      types: kinds.map((k, i) => ({ length: vehicles[k].length, weight: [0.56, 0.24, 0.14, 0.06][i] })),
     });
-    for (const m of traffic.meshes) m.instanceMatrix.needsUpdate = true;
+    if (!sim) return null;
+
+    const perType = kinds.map(() => []);
+    sim.cars.forEach((car, i) => {
+      car.slot = perType[car.type].length;
+      perType[car.type].push(i);
+    });
+    const blank = new THREE.Matrix4();
+    const sets = kinds.map((k, t) => {
+      const model = vehicles[k];
+      const ids = perType[t];
+      if (!ids.length) return [];
+      const mats = ids.map(() => blank);
+      const colors = ids.map(() => (k === 'bus' ? new THREE.Color(rand() < 0.5 ? '#c8372d' : '#2f6fb3') : carColor(rand)));
+      const meshes = [
+        addInstanced(model.body, carMaterial, mats, { colors, castShadow: true, parent }),
+        addInstanced(model.glass, carGlassMaterial, mats, { parent }),
+        addInstanced(model.wheels, tyreMaterial, mats, { parent }),
+        addInstanced(model.head, headlightMaterial, mats, { parent }),
+        addInstanced(model.tail, taillightMaterial, mats, { parent }),
+      ];
+      for (const m of meshes) {
+        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        m.frustumCulled = false; // cars move, so the cached bounds would go stale
+      }
+      return meshes;
+    });
+
+    function update(delta, now) {
+      sim.step(delta, now);
+      for (const car of sim.cars) {
+        tmpMatrix.makeRotationY(car.heading).setPosition(car.x, car.y + 0.05, car.z);
+        for (const m of sets[car.type]) m.setMatrixAt(car.slot, tmpMatrix);
+      }
+      for (const set of sets) for (const m of set) m.instanceMatrix.needsUpdate = true;
+    }
+    update(0, 0);
+    return { sim, update };
+  }
+
+  /** A car colour: mostly greys, whites and blacks, some colours, a few taxis. */
+  function carColor(rand) {
+    const r = rand();
+    if (r < 0.07) return new THREE.Color('#f2c230');
+    return new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]);
+  }
+
+  /** Parked cars from several builders, flushed into instanced meshes per type. */
+  function createParkedCars() {
+    const byType = { sedan: [], suv: [], van: [] };
+    const colors = { sedan: [], suv: [], van: [] };
+    return {
+      add(x, y, z, heading, rand) {
+        const r = rand();
+        const k = r < 0.6 ? 'sedan' : r < 0.88 ? 'suv' : 'van';
+        byType[k].push(placeMatrix(x, y, z, 1, 1, 1, heading));
+        colors[k].push(carColor(rand));
+      },
+      flush(parent) {
+        for (const k of Object.keys(byType)) {
+          const mats = byType[k];
+          addInstanced(vehicles[k].body, carMaterial, mats, { colors: colors[k], castShadow: true, parent });
+          addInstanced(vehicles[k].glass, carGlassMaterial, mats, { parent });
+          addInstanced(vehicles[k].wheels, tyreMaterial, mats, { parent });
+        }
+      },
+    };
+  }
+
+  /**
+   * People strolling round the pavements of city blocks, in all sorts of
+   * clothes; each walks a lap of its block.
+   */
+  function buildPedestrians(cityBlocks, rand, parent) {
+    const walkers = [];
+    for (const b of cityBlocks) {
+      const w = b.width + SIDEWALK * 1.1;
+      const d = b.depth + SIDEWALK * 1.1;
+      const lap = 2 * (w + d);
+      const n = Math.min(6, Math.floor(lap / 28 + rand() * 1.5));
+      for (let i = 0; i < n && walkers.length < MAX_PEOPLE; i++) {
+        walkers.push({ x0: b.x + b.width / 2, z0: b.y + b.depth / 2, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
+      }
+    }
+    if (!walkers.length) return null;
+    const blank = walkers.map(() => new THREE.Matrix4());
+    const clothes = walkers.map(() => new THREE.Color(PEOPLE_COLORS[Math.floor(rand() * PEOPLE_COLORS.length)]));
+    const skin = walkers.map(() => new THREE.Color(SKIN_COLORS[Math.floor(rand() * SKIN_COLORS.length)]));
+    const bodies = addInstanced(people.body, clothMaterial, blank, { colors: clothes, parent });
+    const heads = addInstanced(people.head, clothMaterial, blank, { colors: skin, parent });
+    for (const m of [bodies, heads]) {
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.frustumCulled = false;
+    }
+    function update(delta) {
+      walkers.forEach((p, i) => {
+        p.p = (((p.p + p.v * delta) % p.lap) + p.lap) % p.lap;
+        // Position on the lap: along the top, down the right, back along the
+        // bottom, up the left.
+        let x;
+        let z;
+        let ux;
+        let uz;
+        const { w, d } = p;
+        let q = p.p;
+        if (q < w) [x, z, ux, uz] = [-w / 2 + q, -d / 2, 1, 0];
+        else if ((q -= w) < d) [x, z, ux, uz] = [w / 2, -d / 2 + q, 0, 1];
+        else if ((q -= d) < w) [x, z, ux, uz] = [w / 2 - q, d / 2, -1, 0];
+        else [x, z, ux, uz] = [-w / 2, d / 2 - (q - w), 0, -1];
+        const sgn = Math.sign(p.v);
+        tmpMatrix.makeRotationY(Math.atan2(-uz * sgn, ux * sgn)).setPosition(p.x0 + x, SLAB_HEIGHT, p.z0 + z);
+        bodies.setMatrixAt(i, tmpMatrix);
+        heads.setMatrixAt(i, tmpMatrix);
+      });
+      bodies.instanceMatrix.needsUpdate = true;
+      heads.instanceMatrix.needsUpdate = true;
+    }
+    update(0);
+    return { update };
   }
 
   function buildLabels(districts) {
@@ -1924,7 +2273,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         city.lateGroup.visible = true;
         if (labelsWanted) labelRenderer.domElement.classList.add('is-ready');
       }
-      if (city.traffic && grown && !reducedMotion) updateTraffic(city.traffic, delta);
+      updateSignals(now);
+      if (grown && !reducedMotion) {
+        city.traffic?.update(delta, now);
+        city.people?.update(delta);
+        city.boats?.update(delta, now);
+      }
       if (city.beacons) beaconMaterial.color.copy(now % 1.6 < 0.22 ? beaconOn : beaconOff);
       if (city.sky) city.sky.update(now, reducedMotion ? 0 : delta);
     }
@@ -1948,6 +2302,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Public API -------------------------------------------------------------------
   return {
     setCity,
+    // Point the camera somewhere by hand (used for screenshots and debugging).
+    look(x, y, z, radius, polarDeg, azimuthDeg) {
+      flyTo({ target: new THREE.Vector3(x, y, z), radius, polar: THREE.MathUtils.degToRad(polarDeg), azimuth: THREE.MathUtils.degToRad(azimuthDeg) }, 0);
+    },
     frameCity(animated = true) {
       if (!city) return;
       flyTo(cityView(), animated ? FLIGHT_DURATION : 0);
@@ -2068,6 +2426,7 @@ function createBuildingMaterials(uniforms) {
         '#include <common>',
         `#include <common>
         uniform float uWindow;
+        uniform float uTime;
         varying vec3 vCityPos;
         varying vec3 vCityNormal;
         varying float vSeed;
@@ -2117,7 +2476,11 @@ function createBuildingMaterials(uniforms) {
           float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
           // Whole floors tend to be lit or dark together, like offices.
           float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
-          float lit = step(0.66 - floorLit * 0.2, r);
+          // About a third of the windows switch on and off now and then, each
+          // on its own slow clock, so the city looks lived in.
+          float epoch = floor((uTime + r * 400.0) / (25.0 + r * 70.0));
+          float r2 = cityHash(id + vec2(seed * 1.37 + face + epoch * 0.731, seed * 0.71 - epoch * 0.317));
+          float lit = step(0.66 - floorLit * 0.2, mix(r, r2, step(0.68, fract(r * 13.7))));
           vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
           vec3 cool = vec3(0.6, 0.78, 1.0);
           vec3 tint = mix(warm, cool, step(0.86, cityHash(id + 3.7 + seed)));
@@ -2126,7 +2489,11 @@ function createBuildingMaterials(uniforms) {
           float detail = clamp(1.5 - max(fw.x, fw.y) * 3.0, 0.0, 1.0);
           float coverage = (open.z - open.x) * (open.w - open.y);
           float avgRows = step(1.5, vCityPos.y) * step(vCityPos.y, vTop - 0.5);
-          float glow = mix(coverage * 0.42 * avgRows, win * lit, detail);
+          // A lit room is brightest under its ceiling lights, and the big
+          // panes of a curtain wall would glare at full strength.
+          float room = mix(0.62, 1.12, smoothstep(open.y, open.w, f.y));
+          float paneGain = style > 0.5 && style < 1.5 ? 0.55 : 1.0;
+          float glow = mix(coverage * 0.42 * avgRows * paneGain, win * lit * room * paneGain, detail);
           float glass = mix(coverage * 0.58 * avgRows, win * (1.0 - lit), detail);
 
           // Dark glass catches a little of the evening sky.
@@ -2148,7 +2515,7 @@ function createBuildingMaterials(uniforms) {
         }`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v4';
+  material.customProgramCacheKey = () => 'codecity-building-v6';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {
