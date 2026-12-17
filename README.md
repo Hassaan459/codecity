@@ -36,7 +36,8 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
 | `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks |
-| `src/outskirts.js` | Plans the river, bridge and suburbs around the city |
+| `src/outskirts.js` | Plans the river, its islands, the bridge and the suburbs around the city |
+| `src/warp.js` | Bends the tidy plan into curving streets and uneven crossings, seeded per repository |
 | `src/scene.js` | Renders it all: instanced buildings with shader-drawn windows, traffic, bloom, and the camera |
 | `src/main.js` | The interface: search, legend, file card and view controls |
 

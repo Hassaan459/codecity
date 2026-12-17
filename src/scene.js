@@ -15,25 +15,28 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
+import { createWarp } from './warp.js';
 import { LANGUAGES, mulberry32, hashString, prefersReducedMotion } from './utils.js';
 
 // --- Look ----------------------------------------------------------------------
 
-const SKY_TOP = '#04070f';
-const SKY_MID = '#0c1528';
-const HORIZON = '#1f2b45'; // also the fog colour, so the ground melts into the sky
-const GROUND_COLOR = '#121826';
-const BLOCK_COLOR = '#202939';
-const INNER_BLOCK_COLOR = '#29334a';
-const PARK_COLOR = '#16291f';
-const MARKING_COLOR = '#6d6553';
+const SKY_TOP = '#081331';
+const SKY_MID = '#18295a';
+const HORIZON = '#3a4d7c'; // also the fog colour, so the ground melts into the sky
+const GROUND_COLOR = '#28324a';
+const BLOCK_COLOR = '#323c51';
+const INNER_BLOCK_COLOR = '#3c4760';
+const PARK_COLOR = '#24452f';
+const MARKING_COLOR = '#b3a682';
 const LAMP_COLOR = '#ffc46b';
 const HOVER_EDGE_COLOR = '#ffe2b0';
 const SELECT_EDGE_COLOR = '#ffb547';
 const DIM_COLOR = new THREE.Color('#1a2132');
 const WHITE = new THREE.Color('#ffffff');
-const TREE_COLORS = ['#1d4630', '#24553a', '#2c6043', '#1a3d2a', '#2f5a3a'];
-const CAR_COLORS = ['#c9ced8', '#2a2f3a', '#8b1e24', '#1f3f6e', '#d8d2c4', '#4a4f58', '#6b5a3e'];
+const LEDGE_TINT = new THREE.Color('#5d6577');
+const TREE_COLORS = ['#2b6a43', '#33784b', '#3d8452', '#285d3c', '#4a7f45', '#5d8a3e', '#36704f'];
+const CONIFER_COLORS = ['#1f4d36', '#245a3d', '#1b4532', '#2b5e45'];
+const CAR_COLORS = ['#d9dee8', '#2a2f3a', '#a3242c', '#2456a0', '#e8e2d4', '#5a606b', '#8a7248', '#1e7a6a', '#c9a227'];
 
 // --- Geometry ------------------------------------------------------------------
 
@@ -55,8 +58,8 @@ const MAX_CARS = 260;
 const MAX_TREES = 4000;
 const KERB_WIDTH = 0.55; // pale pavement edge around each district plot
 const WATER_LEVEL = 0.1;
-const HOUSE_COLORS = ['#6b6a78', '#5e6573', '#73685c', '#585f6b', '#7a7166', '#66605e'];
-const ROOF_COLORS = ['#2e2b33', '#3d302c', '#2b323b', '#36343a'];
+const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
+const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d'];
 
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -77,7 +80,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.1;
+  renderer.toneMappingExposure = 1.2;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = 'city-canvas';
@@ -99,7 +102,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(pixelRatio);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.4, 0.68);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.38, 0.35, 0.8);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -181,14 +184,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(sky);
 
   // --- Lights -------------------------------------------------------------------
-  scene.add(new THREE.HemisphereLight('#7f95d6', '#1c1610', 0.7));
+  scene.add(new THREE.HemisphereLight('#a9bdf0', '#2e2418', 0.95));
 
-  const moon = new THREE.DirectionalLight('#c4d3ff', 1.25);
+  const moon = new THREE.DirectionalLight('#cddaff', 1.2);
   moon.castShadow = true;
   moon.shadow.mapSize.set(2048, 2048);
   scene.add(moon, moon.target);
 
-  const cityGlow = new THREE.DirectionalLight('#ff9d5c', 0.35); // warm bounce from the streets
+  const cityGlow = new THREE.DirectionalLight('#ffa566', 0.55); // warm bounce from the streets
   cityGlow.position.set(-1, 0.25, 1);
   scene.add(cityGlow, cityGlow.target);
 
@@ -202,7 +205,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(ground);
 
   // --- Shared materials -----------------------------------------------------------
-  const uniforms = { uTime: { value: 100 }, uWindow: { value: 1.35 } };
+  const uniforms = { uTime: { value: 100 }, uWindow: { value: 1.2 } };
   const { material: buildingMaterial, depthMaterial: buildingDepthMaterial } = createBuildingMaterials(uniforms);
   const blockMaterial = new THREE.MeshStandardMaterial({ color: BLOCK_COLOR, roughness: 0.9 });
   const innerBlockMaterial = new THREE.MeshStandardMaterial({ color: INNER_BLOCK_COLOR, roughness: 0.85 });
@@ -248,7 +251,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
-        uDeep: { value: new THREE.Color('#0b1730') },
+        uDeep: { value: new THREE.Color('#12254a') },
         uSky: { value: new THREE.Color(HORIZON) },
       },
     ]),
@@ -358,11 +361,39 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
+  // Cars come in three instanced parts: a painted body (chassis + roof), a
+  // tapered glass cabin, and four wheels.
   const carBodyGeometry = () =>
     mergeGeometries([
-      new THREE.BoxGeometry(2.0, 0.5, 1.0).translate(0, 0.42, 0),
-      new THREE.BoxGeometry(1.05, 0.42, 0.88).translate(-0.12, 0.88, 0),
+      new THREE.BoxGeometry(2.1, 0.4, 0.98).translate(0, 0.4, 0),
+      new THREE.BoxGeometry(0.55, 0.1, 0.94).translate(0.74, 0.62, 0),
+      new THREE.BoxGeometry(0.98, 0.07, 0.84).translate(-0.14, 1.0, 0),
     ]);
+  const carGlassGeometry = () => {
+    const g = new THREE.BoxGeometry(1.26, 0.4, 0.88).translate(-0.12, 0.79, 0);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      // Rake the windscreen and rear window by pulling the top edge in.
+      if (p.getY(i) > 0.8) p.setX(i, -0.14 + (p.getX(i) + 0.12) * 0.76);
+    }
+    g.computeVertexNormals();
+    return g;
+  };
+  const carWheelGeometry = () =>
+    mergeGeometries(
+      [
+        [0.68, 0.47],
+        [0.68, -0.47],
+        [-0.66, 0.47],
+        [-0.66, -0.47],
+      ].map(([x, z]) => new THREE.CylinderGeometry(0.2, 0.2, 0.16, 12).rotateX(Math.PI / 2).translate(x, 0.2, z))
+    );
+  const carGlassMaterial = new THREE.MeshStandardMaterial({ color: '#1c2638', roughness: 0.12, metalness: 0.7 });
+  const tyreMaterial = new THREE.MeshStandardMaterial({ color: '#16171b', roughness: 0.9 });
+  const parapetMaterial = new THREE.MeshStandardMaterial({ roughness: 0.75 });
+  const pathMaterial = new THREE.MeshStandardMaterial({ color: '#6c6a63', roughness: 0.95 });
+  const sandMaterial = new THREE.MeshStandardMaterial({ color: '#6f6656', roughness: 1 });
+  const woodMaterial = new THREE.MeshStandardMaterial({ color: '#6b4a32', roughness: 0.85 });
   const antennaMaterial = new THREE.MeshStandardMaterial({ color: '#59606e', roughness: 0.5, metalness: 0.6 });
   const beaconMaterial = new THREE.MeshBasicMaterial({ color: '#ff2a2a' });
   const beaconOn = new THREE.Color('#ff2a2a').multiplyScalar(4);
@@ -378,6 +409,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const selectEdges = new THREE.LineSegments(edgesGeometry, new THREE.LineBasicMaterial({ color: SELECT_EDGE_COLOR }));
   hoverEdges.visible = false;
   selectEdges.visible = false;
+  hoverEdges.matrixAutoUpdate = false; // placed by placeMatrix (sheared by the warp)
+  selectEdges.matrixAutoUpdate = false;
   scene.add(hoverEdges, selectEdges);
 
   // --- Per-city state -------------------------------------------------------------
@@ -385,6 +418,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(cityGroup);
 
   let city = null;
+  // Plan-to-world warp for the current city (see warp.js); identity until set.
+  let warp = {
+    sample: (x, z) => ({ x, z, xx: 1, xz: 0, zx: 0, zz: 1 }),
+    point: (x, z) => [x, z],
+    reach: 0,
+  };
   let interactive = false;
   let growStart = -100;
   let hovered = null;
@@ -399,9 +438,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const tmpMatrix = new THREE.Matrix4();
   const tmpColor = new THREE.Color();
   const tmpVec = new THREE.Vector3();
-  const tmpQuat = new THREE.Quaternion();
-  const tmpScale = new THREE.Vector3();
-  const yAxis = new THREE.Vector3(0, 1, 0);
   const raycaster = new THREE.Raycaster();
 
   // --- Building the city ------------------------------------------------------------
@@ -438,8 +474,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const { buildings, districts, blocks, parks, pockets = [], streets, bounds, anchor } = layout;
     const rand = mulberry32(hashString(seed));
-    const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
-    const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
+    warp = createWarp(seed, bounds);
+    // Plan-space points (layout coordinates) and their warped world positions.
+    const planCenter = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
+    const planDowntown = new THREE.Vector3(anchor.x, 0, anchor.z);
+    const toWorld = (v) => {
+      const [x, z] = warp.point(v.x, v.z);
+      return new THREE.Vector3(x, v.y, z);
+    };
+    const center = toWorld(planCenter);
+    const downtown = toWorld(planDowntown);
     const spanX = bounds.maxX - bounds.minX + DISTRICT_GAP * 2;
     const spanZ = bounds.maxZ - bounds.minZ + DISTRICT_GAP * 2;
     const radius = Math.hypot(spanX, spanZ) / 2;
@@ -458,13 +502,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const outskirts = planOutskirts(bounds, anchor, seed);
     const trees = createTreeBatch();
     buildPlots(districts, blocks);
-    buildLots(parks, downtown, radius, rand, trees, lateGroup);
+    buildLots(parks, planDowntown, radius, rand, trees, lateGroup);
     buildCourtyards(pockets, rand, trees);
-    const { lanes, lamps } = buildStreets([...streets, ...outskirts.streets]);
-    buildRiver(outskirts, lamps, rand);
+    const { lanes, lampPoints } = buildStreets([...streets, ...outskirts.streets]);
+    buildRiver(outskirts, lampPoints, rand, trees);
     buildHouses(outskirts.houses, trees, outskirts.trees, rand);
     trees.flush();
-    const towers = buildBuildings(buildings, downtown, radius, rand);
+    const towers = buildBuildings(buildings, planDowntown, radius, rand, lateGroup);
 
     const beacons = buildRooftops(buildings, rand, lateGroup);
     const traffic = buildTraffic(lanes, rand, lateGroup);
@@ -483,9 +527,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       beacons: beacons || !!outskirts.bridge,
       traffic,
       sky,
-      grid: buildCollisionGrid(buildings),
       ...towers,
     };
+    city.grid = buildCollisionGrid(buildings, towers.centers);
 
     fitShadowToCity(center, radius, bounds.maxHeight);
     controls.maxDistance = Math.max(radius * 3.2, 120);
@@ -506,70 +550,148 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return mesh;
   }
 
-  const boxMatrix = (x, y, z, w, h, d) => new THREE.Matrix4().makeScale(w, h, d).setPosition(x, y, z);
+  /**
+   * Places a unit shape given in plan space: centre (x, z) at height y,
+   * scaled (w, h, d), turned `heading` about the vertical. The result goes
+   * through the warp: moved to the warped point and stretched by the local
+   * Jacobian, so it lines up with the bent streets around it.
+   */
+  function placeMatrix(x, y, z, w, h, d, heading = 0, out = new THREE.Matrix4()) {
+    const s = warp.sample(x, z);
+    const c = Math.cos(heading);
+    const n = Math.sin(heading);
+    // Local x and z axes after the turn, then through the Jacobian.
+    const ax = c * w;
+    const az = -n * w;
+    const bx = n * d;
+    const bz = c * d;
+    out.set(
+      s.xx * ax + s.xz * az, 0, s.xx * bx + s.xz * bz, s.x,
+      0, h, 0, y,
+      s.zx * ax + s.zz * az, 0, s.zx * bx + s.zz * bz, s.z,
+      0, 0, 0, 1
+    );
+    return out;
+  }
+  const boxMatrix = (x, y, z, w, h, d) => placeMatrix(x, y, z, w, h, d);
+
+  /**
+   * Plan-space boxes {x, z, w, d, y0, y1} (x, z the min corner) built as one
+   * mesh whose vertices go through the warp. Tops and sides are subdivided,
+   * so long plots curve with the streets instead of staying rigid.
+   */
+  function addSlabs(rects, material, { cell = 8, castShadow = false, receiveShadow = true, parent = cityGroup } = {}) {
+    rects = rects.filter((r) => r.w > 0.01 && r.d > 0.01);
+    if (!rects.length) return null;
+    const area = rects.reduce((s, r) => s + r.w * r.d, 0);
+    const step = Math.max(cell, Math.sqrt(area / 12000)); // caps the triangle count on huge cities
+    const pos = [];
+    const v = (x, y, z) => {
+      const s = warp.sample(x, z);
+      return [s.x, y, s.z];
+    };
+    const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+
+    for (const r of rects) {
+      const nx = Math.max(1, Math.ceil(r.w / step));
+      const nz = Math.max(1, Math.ceil(r.d / step));
+      const xs = Array.from({ length: nx + 1 }, (_, i) => r.x + (r.w * i) / nx);
+      const zs = Array.from({ length: nz + 1 }, (_, i) => r.z + (r.d * i) / nz);
+      // Top, wound to face up.
+      for (let i = 0; i < nx; i++) {
+        for (let k = 0; k < nz; k++) {
+          quad(v(xs[i], r.y1, zs[k]), v(xs[i], r.y1, zs[k + 1]), v(xs[i + 1], r.y1, zs[k + 1]), v(xs[i + 1], r.y1, zs[k]));
+        }
+      }
+      // Sides: walk the perimeter so every face points outwards.
+      const ring = [];
+      for (let i = 0; i < nx; i++) ring.push([xs[i], r.z]);
+      for (let k = 0; k < nz; k++) ring.push([r.x + r.w, zs[k]]);
+      for (let i = nx; i > 0; i--) ring.push([xs[i], r.z + r.d]);
+      for (let k = nz; k > 0; k--) ring.push([r.x, zs[k]]);
+      ring.forEach((a, i) => {
+        const b = ring[(i + 1) % ring.length];
+        quad(v(a[0], r.y0, a[1]), v(a[0], r.y1, a[1]), v(b[0], r.y1, b[1]), v(b[0], r.y0, b[1]));
+      });
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  /**
+   * A closed plan-space outline [[x, z], ...] raised into a low prism from
+   * y0 to y1 (islands, sandbanks), drawn through the warp.
+   */
+  function addPrism(outline, y0, y1, material) {
+    let area = 0;
+    outline.forEach(([x1, z1], i) => {
+      const [x2, z2] = outline[(i + 1) % outline.length];
+      area += x1 * z2 - x2 * z1;
+    });
+    const ring = (area < 0 ? [...outline].reverse() : outline).map(([x, z]) => warp.point(x, z));
+    const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+    const cz = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+    const pos = [];
+    ring.forEach((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      pos.push(cx, y1, cz, b[0], y1, b[1], a[0], y1, a[1]);
+      pos.push(a[0], y0, a[1], a[0], y1, a[1], b[0], y1, b[1], a[0], y0, a[1], b[0], y1, b[1], b[0], y0, b[1]);
+    });
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.receiveShadow = true;
+    cityGroup.add(mesh);
+    return mesh;
+  }
 
   /** District slabs with a pale kerb, plus slightly raised neighbourhood blocks. */
   function buildPlots(districts, blocks) {
-    addInstanced(
-      unitBox(),
-      kerbMaterial,
-      districts.map((d) =>
-        boxMatrix(
-          d.x + d.width / 2,
-          0,
-          d.y + d.depth / 2,
-          d.width + (SLAB_PAD + KERB_WIDTH) * 2,
-          SLAB_HEIGHT * 0.75,
-          d.depth + (SLAB_PAD + KERB_WIDTH) * 2
-        )
-      ),
-      { receiveShadow: true }
-    );
-    addInstanced(
-      unitBox(),
-      blockMaterial,
-      districts.map((d) =>
-        boxMatrix(d.x + d.width / 2, 0, d.y + d.depth / 2, d.width + SLAB_PAD * 2, SLAB_HEIGHT, d.depth + SLAB_PAD * 2)
-      ),
-      { receiveShadow: true }
-    );
-    addInstanced(
-      unitBox(),
-      innerBlockMaterial,
-      blocks.map((b) =>
-        boxMatrix(
-          b.x + b.width / 2,
-          0,
-          b.y + b.depth / 2,
-          b.width + INNER_SLAB_PAD * 2,
-          SLAB_HEIGHT + INNER_SLAB_RISE * b.level,
-          b.depth + INNER_SLAB_PAD * 2
-        )
-      ),
-      { receiveShadow: true }
+    const around = (x, z, w, d, pad, y1) => ({ x: x - pad, z: z - pad, w: w + pad * 2, d: d + pad * 2, y0: 0, y1 });
+    addSlabs(districts.map((d) => around(d.x, d.y, d.width, d.depth, SLAB_PAD + KERB_WIDTH, SLAB_HEIGHT * 0.75)), kerbMaterial);
+    addSlabs(districts.map((d) => around(d.x, d.y, d.width, d.depth, SLAB_PAD, SLAB_HEIGHT)), blockMaterial);
+    addSlabs(
+      blocks.map((b) => around(b.x, b.y, b.width, b.depth, INNER_SLAB_PAD, SLAB_HEIGHT + INNER_SLAB_RISE * b.level)),
+      innerBlockMaterial
     );
   }
 
-  /** Collects trees from several builders into one pair of instanced meshes. */
+  /**
+   * Collects trees from several builders into a few instanced meshes: broad
+   * leafy trees with lumpy, many-lobed crowns, and some tiered conifers.
+   */
   function createTreeBatch() {
     const trunks = [];
     const crowns = [];
     const colors = [];
+    const firs = [];
+    const firColors = [];
     return {
       add(x, y, z, s, rand) {
-        trunks.push(boxMatrix(x, y, z, s, 1.1 * s, s));
-        crowns.push(
-          new THREE.Matrix4().compose(
-            new THREE.Vector3(x, y + 1.9 * s, z),
-            tmpQuat.setFromAxisAngle(yAxis, rand() * Math.PI),
-            new THREE.Vector3(1.05 * s, 1.3 * s, 1.05 * s)
-          )
-        );
-        colors.push(new THREE.Color(TREE_COLORS[Math.floor(rand() * TREE_COLORS.length)]));
+        const turn = rand() * Math.PI * 2;
+        if (rand() < 0.24) {
+          const k = s * (0.85 + rand() * 0.35);
+          trunks.push(placeMatrix(x, y, z, k, 0.7 * k, k));
+          firs.push(placeMatrix(x, y + 0.45 * k, z, k, k * (1 + rand() * 0.3), k, turn));
+          firColors.push(new THREE.Color(CONIFER_COLORS[Math.floor(rand() * CONIFER_COLORS.length)]));
+          return;
+        }
+        trunks.push(placeMatrix(x, y, z, s, 1.1 * s, s));
+        crowns.push(placeMatrix(x, y + 1.75 * s, z, 1.0 * s, (1.0 + rand() * 0.25) * s, 1.0 * s, turn));
+        colors.push(new THREE.Color(TREE_COLORS[Math.floor(rand() * TREE_COLORS.length)]).offsetHSL(0, 0, (rand() - 0.5) * 0.05));
       },
       flush() {
-        addInstanced(new THREE.CylinderGeometry(0.12, 0.17, 1, 5).translate(0, 0.5, 0), trunkMaterial, trunks, { castShadow: true });
-        addInstanced(new THREE.IcosahedronGeometry(1, 0), crownMaterial, crowns, { colors, castShadow: true, receiveShadow: true });
+        addInstanced(new THREE.CylinderGeometry(0.1, 0.17, 1, 6).translate(0, 0.5, 0), trunkMaterial, trunks, { castShadow: true });
+        addInstanced(createCrownGeometry(), crownMaterial, crowns, { colors, castShadow: true, receiveShadow: true });
+        addInstanced(createFirGeometry(), crownMaterial, firs, { colors: firColors, castShadow: true, receiveShadow: true });
       },
     };
   }
@@ -599,25 +721,62 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
     }
 
-    const slab = (p) => boxMatrix(p.x + p.width / 2, 0, p.y + p.depth / 2, p.width - inset * 2, PARK_HEIGHT, p.depth - inset * 2);
+    const slab = (p) => ({ x: p.x + inset, z: p.y + inset, w: p.width - inset * 2, d: p.depth - inset * 2, y0: 0, y1: PARK_HEIGHT });
     const byKind = (kind) => lots.filter((p) => p.kind === kind);
-    addInstanced(unitBox(), parkMaterial, byKind('park').map(slab), { receiveShadow: true });
-    addInstanced(unitBox(), plazaMaterial, byKind('plaza').map(slab), { receiveShadow: true });
-    addInstanced(unitBox(), parkingMaterial, byKind('parking').map(slab), { receiveShadow: true });
+    addSlabs(byKind('park').map(slab), parkMaterial);
+    addSlabs(byKind('plaza').map(slab), plazaMaterial);
+    addSlabs(byKind('parking').map(slab), parkingMaterial);
 
-    // Parks: a loose scatter of trees.
+    // Parks: a footpath or two with benches and low lamps, and a loose
+    // scatter of trees that keeps off the paths.
     const parkLots = byKind('park');
     const totalArea = parkLots.reduce((s, p) => s + p.width * p.depth, 0);
-    const density = Math.min(1 / 15, MAX_TREES / Math.max(totalArea, 1));
+    const density = Math.min(1 / 13, MAX_TREES / Math.max(totalArea, 1));
+    const paths = [];
+    const benches = [];
+    const bollards = [];
+    const PATH = 1.7;
     for (const p of parkLots) {
-      const count = Math.round(p.width * p.depth * density);
       const margin = inset + 1.3;
+      const lotPaths = [];
+      const x0 = p.x + inset;
+      const z0 = p.y + inset;
+      const w = p.width - inset * 2;
+      const d = p.depth - inset * 2;
+      if (w >= 12 && d >= 12) {
+        // One path along the lot's length, and a crossing one on big lots.
+        const along = w >= d;
+        const cut = 0.3 + rand() * 0.4;
+        lotPaths.push(along ? { x: x0, z: z0 + d * cut - PATH / 2, w, d: PATH, along: true } : { x: x0 + w * cut - PATH / 2, z: z0, w: PATH, d, along: false });
+        if (Math.min(w, d) >= 22 && rand() < 0.7) {
+          const cut2 = 0.25 + rand() * 0.5;
+          lotPaths.push(along ? { x: x0 + w * cut2 - PATH / 2, z: z0, w: PATH, d, along: false } : { x: x0, z: z0 + d * cut2 - PATH / 2, w, d: PATH, along: true });
+        }
+      }
+      for (const path of lotPaths) {
+        paths.push({ x: path.x, z: path.z, w: path.w, d: path.d, y0: PARK_HEIGHT - 0.05, y1: PARK_HEIGHT + 0.03 });
+        const length = path.along ? path.w : path.d;
+        for (let t = 4 + rand() * 3; t < length - 3; t += 7 + rand() * 4) {
+          const side = rand() < 0.5 ? -1 : 1;
+          const off = side * (PATH / 2 + 0.55);
+          const [bx, bz] = path.along ? [path.x + t, path.z + PATH / 2 + off] : [path.x + PATH / 2 + off, path.z + t];
+          if (rand() < 0.6) benches.push(placeMatrix(bx, PARK_HEIGHT, bz, 1.3, 0.42, 0.45, path.along ? 0 : Math.PI / 2));
+          else bollards.push(placeMatrix(bx, PARK_HEIGHT, bz, 1, 1, 1));
+        }
+      }
+      const offPath = (x, z) => lotPaths.every((q) => x < q.x - 1.2 || x > q.x + q.w + 1.2 || z < q.z - 1.2 || z > q.z + q.d + 1.2);
+      const count = Math.round(p.width * p.depth * density);
       for (let i = 0; i < count; i++) {
         const x = p.x + margin + rand() * (p.width - margin * 2);
         const z = p.y + margin + rand() * (p.depth - margin * 2);
-        trees.add(x, PARK_HEIGHT, z, 0.7 + rand() * 0.7, rand);
+        if (offPath(x, z)) trees.add(x, PARK_HEIGHT, z, 0.65 + rand() * 0.75, rand);
       }
     }
+    addSlabs(paths, pathMaterial);
+    addInstanced(unitBox(), woodMaterial, benches, { castShadow: true, parent: lateParent });
+    addInstanced(new THREE.CylinderGeometry(0.05, 0.07, 1.3, 6).translate(0, 0.65, 0), poleMaterial, bollards, { parent: lateParent });
+    addInstanced(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 1.38, 0), lampMaterial, bollards, { parent: lateParent });
+    addInstanced(new THREE.PlaneGeometry(4.5, 4.5).rotateX(-Math.PI / 2).translate(0, 0.05, 0), poolMaterial, bollards, { parent: lateParent });
 
     // Plaza: paving, a ring of trees and a lit fountain in the middle.
     const basins = [];
@@ -671,7 +830,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             if (i === bays || rand() > 0.68) continue;
             const [px, pz] = toWorld(start + (i + 0.5) * BAY, rowStart + BAY_DEPTH / 2);
             const heading = (alongX ? Math.PI / 2 : 0) + (rand() < 0.5 ? Math.PI : 0) + (rand() - 0.5) * 0.08;
-            parked.push(new THREE.Matrix4().compose(new THREE.Vector3(px, PARK_HEIGHT, pz), new THREE.Quaternion().setFromAxisAngle(yAxis, heading), new THREE.Vector3(1, 1, 1)));
+            parked.push(placeMatrix(px, PARK_HEIGHT, pz, 1, 1, 1, heading));
             parkedColors.push(new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]));
           }
         }
@@ -680,13 +839,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, stripes);
     addInstanced(carBodyGeometry(), carMaterial, parked, { colors: parkedColors, castShadow: true, parent: lateParent });
+    addInstanced(carGlassGeometry(), carGlassMaterial, parked, { parent: lateParent });
+    addInstanced(carWheelGeometry(), tyreMaterial, parked, { parent: lateParent });
   }
 
   /**
    * The river along one side: water, stone embankments, reflections of the
    * lamps along the banks, and a suspension bridge across it.
    */
-  function buildRiver({ river, bridge }, lampMatrices, rand) {
+  function buildRiver({ river, bridge }, lampPoints, rand, trees) {
     if (!river) return;
     const { axis, samples } = river;
     const at = (across, along) => (axis === 'x' ? [across, along] : [along, across]);
@@ -708,8 +869,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const positions = [];
     const index = [];
     samples.forEach((smp, i) => {
-      const [x1, z1] = at(smp.near, smp.a);
-      const [x2, z2] = at(smp.far, smp.a);
+      const [x1, z1] = warp.point(...at(smp.near, smp.a));
+      const [x2, z2] = warp.point(...at(smp.far, smp.a));
       positions.push(x1, WATER_LEVEL, z1, x2, WATER_LEVEL, z2);
       if (i > 0) {
         const k = i * 2;
@@ -730,7 +891,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       samples.forEach((smp, i) => {
         const c = smp[key];
         for (const [off, y] of [[-0.6, 0], [-0.6, 0.55], [0.6, 0.55], [0.6, 0]]) {
-          const [x, z] = at(c + off, smp.a);
+          const [x, z] = warp.point(...at(c + off, smp.a));
           wall.push(x, y, z);
         }
         if (i > 0) {
@@ -750,9 +911,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Lights near the water smear into long reflections across it.
     const streaks = [];
-    const p = new THREE.Vector3();
-    for (const m of lampMatrices) {
-      p.setFromMatrixPosition(m);
+    for (const p of lampPoints) {
       const across = axis === 'x' ? p.x : p.z;
       const along = axis === 'x' ? p.z : p.x;
       const { lo, hi } = bankAt(along);
@@ -767,6 +926,30 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), reflectionMaterial, streaks);
 
+    // Islands: a sandy rim around a grassy, wooded hump.
+    for (const isl of river.islands || []) {
+      const islandRand = mulberry32(Math.floor(isl.seed * 1e9));
+      const lumps = [islandRand() * 6.28, islandRand() * 6.28];
+      const outline = (grow) => {
+        const pts = [];
+        for (let i = 0; i < 40; i++) {
+          const t = (i / 40) * Math.PI * 2;
+          const r = 1 + 0.12 * Math.sin(t * 2 + lumps[0]) + 0.07 * Math.sin(t * 5 + lumps[1]);
+          pts.push(at(isl.c + Math.sin(t) * (isl.wid / 2) * r * grow, isl.a + Math.cos(t) * (isl.len / 2) * r * grow));
+        }
+        return pts;
+      };
+      addPrism(outline(1), 0, 0.22, sandMaterial);
+      addPrism(outline(0.8), 0, 0.42, parkMaterial);
+      const count = Math.round((isl.len * isl.wid) / 22);
+      for (let i = 0; i < count; i++) {
+        const ang = islandRand() * Math.PI * 2;
+        const rr = Math.sqrt(islandRand()) * 0.62;
+        const [x, z] = at(isl.c + Math.sin(ang) * (isl.wid / 2) * rr, isl.a + Math.cos(ang) * (isl.len / 2) * rr);
+        trees.add(x, 0.42, z, 0.7 + islandRand() * 0.6, islandRand);
+      }
+    }
+
     if (!bridge) return;
     const lo = bridge.waterFrom;
     const hi = bridge.waterTo;
@@ -779,11 +962,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const bz = (bridge.z1 + bridge.z2) / 2;
     const span = horizontal ? bridge.x2 - bridge.x1 : bridge.z2 - bridge.z1;
     const deckBox = (offset, w, y, h) =>
-      horizontal ? boxMatrix(bx, y, bz + offset, span, h, w) : boxMatrix(bx + offset, y, bz, w, h, span);
-    const deck = [deckBox(0, bridge.width, bridge.deck - 0.6, 0.6)];
-    const rails = [deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)];
-    addInstanced(unitBox(), bridgeMaterial, deck, { castShadow: true, receiveShadow: true });
-    addInstanced(unitBox(), stoneMaterial, rails, { castShadow: true });
+      horizontal
+        ? { x: bx - span / 2, z: bz + offset - w / 2, w: span, d: w, y0: y, y1: y + h }
+        : { x: bx + offset - w / 2, z: bz - span / 2, w, d: span, y0: y, y1: y + h };
+    addSlabs([deckBox(0, bridge.width, bridge.deck - 0.6, 0.6)], bridgeMaterial, { cell: 4, castShadow: true });
+    addSlabs([deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)], stoneMaterial, {
+      cell: 4,
+      castShadow: true,
+    });
 
     // Piers under the deck, and two towers carrying the suspension cables.
     const pierCount = Math.max(2, Math.round(width / 16));
@@ -802,7 +988,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const off = side * (bridge.width / 2 + 0.4);
         const [x, z] = horizontal ? [c, bz + off] : [bx + off, c];
         towers.push(boxMatrix(x, 0, z, 0.9, towerHeight, 0.9));
-        tops.push(new THREE.Vector3(x, towerHeight, z));
+        const [tx, tz] = warp.point(x, z);
+        tops.push(new THREE.Vector3(tx, towerHeight, tz));
       }
       const [x, z] = at(c, alongCentre);
       towers.push(horizontal ? boxMatrix(x, towerHeight - 2.2, z, 0.8, 0.8, bridge.width + 1.6) : boxMatrix(x, towerHeight - 2.2, z, bridge.width + 1.6, 0.8, 0.8));
@@ -829,7 +1016,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             const straight = THREE.MathUtils.lerp(heights[s], heights[s + 1], t);
             const sag = (s === 1 ? 0.72 : 0.25) * (towerHeight - bridge.deck) * 4 * t * (1 - t);
             const y = Math.max(bridge.deck + 0.8, straight - sag);
-            const [x, z] = cableAt(c, side);
+            const [x, z] = warp.point(...cableAt(c, side));
             return new THREE.Vector3(x, y, z);
           };
           const a = curve(i);
@@ -848,14 +1035,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const inset = 0.35;
     const lots = pockets.filter((p) => p.width > inset * 2 + 1.5 && p.depth > inset * 2 + 1.5);
     const top = (p) => SLAB_HEIGHT + INNER_SLAB_RISE * (p.level + 1) + 0.06;
-    addInstanced(
-      unitBox(),
-      parkMaterial,
-      lots.map((p) => boxMatrix(p.x + p.width / 2, 0, p.y + p.depth / 2, p.width - inset * 2, top(p), p.depth - inset * 2)),
-      { receiveShadow: true }
+    addSlabs(
+      lots.map((p) => ({ x: p.x + inset, z: p.y + inset, w: p.width - inset * 2, d: p.depth - inset * 2, y0: 0, y1: top(p) })),
+      parkMaterial
     );
     for (const p of lots) {
-      const count = Math.min(40, Math.max(1, Math.round((p.width * p.depth) / 12)));
+      const count = Math.min(220, Math.max(1, Math.round((p.width * p.depth) / 11)));
       const margin = inset + 0.9;
       for (let i = 0; i < count; i++) {
         const x = p.x + margin + rand() * Math.max(0, p.width - margin * 2);
@@ -875,8 +1060,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const roofs = [];
     const roofColors = [];
     const windows = [];
-    const quarter = new THREE.Quaternion().setFromAxisAngle(yAxis, Math.PI / 2);
-    const none = new THREE.Quaternion();
+    const chimneys = [];
+    const doors = [];
     for (const h of houses) {
       const w = h.turn ? h.d : h.w;
       const d = h.turn ? h.w : h.d;
@@ -885,15 +1070,21 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       if (!h.flat) {
         // Prism geometry has its ridge along z, 1.5 tall and ~1.73 wide.
         const roofH = Math.min(h.w, h.d) * 0.32;
-        roofs.push(
-          new THREE.Matrix4().compose(
-            new THREE.Vector3(h.x, h.h, h.z),
-            h.turn ? quarter : none,
-            new THREE.Vector3((h.w * 1.08) / 1.732, roofH / 1.5, h.d * 1.06)
-          )
-        );
+        const heading = h.turn ? Math.PI / 2 : 0;
+        roofs.push(placeMatrix(h.x, h.h, h.z, (h.w * 1.08) / 1.732, roofH / 1.5, h.d * 1.06, heading));
         roofColors.push(new THREE.Color(ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)]));
+        if (rand() < 0.5) {
+          // A chimney poking through one slope of the roof.
+          const ox = h.w * 0.24 * (rand() < 0.5 ? -1 : 1);
+          const oz = h.d * (rand() - 0.5) * 0.5;
+          const c = Math.cos(heading);
+          const n = Math.sin(heading);
+          chimneys.push(boxMatrix(h.x + ox * c + oz * n, h.h + roofH * 0.2, h.z - ox * n + oz * c, 0.36, roofH * 0.4 + 0.5, 0.36));
+        }
       }
+      // A front door on one long side.
+      const front = rand() < 0.5 ? 1 : -1;
+      doors.push(h.turn ? boxMatrix(h.x + front * (w / 2 + 0.02), 0, h.z, 0.06, 0.95, 0.5) : boxMatrix(h.x, 0, h.z + front * (d / 2 + 0.02), 0.5, 0.95, 0.06));
       const count = h.flat ? 2 + Math.floor(rand() * 4) : h.lit;
       for (let i = 0; i < count; i++) {
         const face = Math.floor(rand() * 4);
@@ -915,7 +1106,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         windows.push(boxMatrix(x, y, z, ww, 0.5, wd));
       }
     }
-    addInstanced(unitBox(), houseMaterial, walls, { colors: wallColors });
+    addInstanced(unitBox(), houseMaterial, walls, { colors: wallColors, castShadow: true, receiveShadow: true });
     addInstanced(
       new THREE.CylinderGeometry(1, 1, 1, 3).rotateX(-Math.PI / 2).translate(0, 0.5, 0),
       roofMaterial,
@@ -923,6 +1114,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       { colors: roofColors }
     );
     addInstanced(unitBox(), houseWindowMaterial, windows);
+    addInstanced(unitBox(), roofMaterial, chimneys, { colors: chimneys.map(() => new THREE.Color('#5a4a44')), castShadow: true });
+    addInstanced(unitBox(), woodMaterial, doors);
   }
 
   /**
@@ -1070,6 +1263,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const half = DISTRICT_GAP / 2;
     const dashes = [];
     const lamps = [];
+    const lampPoints = [];
     const lanes = [];
     const trim = half + 1;
     const lampOffset = half - 1.9;
@@ -1104,15 +1298,27 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         // Alternate sides so the street reads as lit on both kerbs.
         const side = i % 2 === 0 ? 1 : -1;
         const [lx, lz] = horizontal ? [x1 + t, z1 + lampOffset * side] : [x1 + lampOffset * side, z1 + t];
-        lamps.push(new THREE.Matrix4().makeTranslation(lx, elev, lz));
+        // The arm reaches out over the road.
+        const heading = horizontal ? (side * Math.PI) / 2 : side > 0 ? Math.PI : 0;
+        lamps.push(placeMatrix(lx, elev, lz, 1, 1, 1, heading));
+        lampPoints.push({ x: lx, z: lz });
       }
     }
 
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, dashes);
-    addInstanced(new THREE.CylinderGeometry(0.08, 0.12, 2.8, 6).translate(0, 1.4, 0), poleMaterial, lamps, { castShadow: true });
-    addInstanced(new THREE.SphereGeometry(0.3, 10, 8).translate(0, 2.9, 0), lampMaterial, lamps);
-    addInstanced(new THREE.PlaneGeometry(9, 9).rotateX(-Math.PI / 2).translate(0, 0.03, 0), poolMaterial, lamps);
-    return { lanes, lamps };
+    addInstanced(
+      mergeGeometries([
+        new THREE.CylinderGeometry(0.2, 0.24, 0.35, 8).translate(0, 0.175, 0),
+        new THREE.CylinderGeometry(0.07, 0.11, 3.5, 8).translate(0, 1.75, 0),
+        new THREE.BoxGeometry(1.25, 0.08, 0.08).translate(0.58, 3.42, 0),
+      ]),
+      poleMaterial,
+      lamps,
+      { castShadow: true }
+    );
+    addInstanced(new THREE.BoxGeometry(0.62, 0.13, 0.32).translate(1.15, 3.4, 0), lampMaterial, lamps);
+    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.03, 0), poolMaterial, lamps);
+    return { lanes, lampPoints };
   }
 
   /**
@@ -1120,7 +1326,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * InstancedMesh. `instBuilding` maps an instance back to its building and
    * `buildingInst` gives each building's [first instance, count].
    */
-  function buildBuildings(buildings, downtown, radius, rand) {
+  function buildBuildings(buildings, downtown, radius, rand, lateParent) {
     const tierCount = buildings.reduce((n, b) => n + (b.tiers ? b.tiers.length : 1), 0);
     const geometry = unitBox();
     const delays = new Float32Array(tierCount);
@@ -1130,6 +1336,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const baseColors = new Float32Array(buildings.length * 3);
     const instBuilding = new Int32Array(tierCount);
     const buildingInst = new Int32Array(buildings.length * 2);
+    const centers = new Float32Array(buildings.length * 3); // warped x, z and a footprint radius
+    const ledges = [];
+    const ledgeColors = [];
+    const ledgeOf = new Int32Array(buildings.length * 2); // [first rim, count] per building
 
     const mesh = new THREE.InstancedMesh(geometry, buildingMaterial, tierCount);
     mesh.customDepthMaterial = buildingDepthMaterial;
@@ -1149,6 +1359,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const delay = (Math.hypot(cx - downtown.x, cz - downtown.z) / maxDist) * spread + rand() * 0.3;
       const seed = Math.floor(rand() * 97); // integer: rounded again in the shader
 
+      const [wx, wz] = warp.point(cx, cz);
+      centers[i * 3] = wx;
+      centers[i * 3 + 1] = wz;
+      centers[i * 3 + 2] = Math.hypot(b.width, b.depth) * 0.62;
+
       tmpColor.copy(langColors[b.lang] || langColors.other);
       tmpColor.offsetHSL(0, 0, (rand() - 0.5) * 0.05);
       tmpColor.toArray(baseColors, i * 3);
@@ -1156,10 +1371,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const tiers = b.tiers || [[0, 1, 1]];
       buildingInst[i * 2] = k;
       buildingInst[i * 2 + 1] = tiers.length;
+      ledgeOf[i * 2] = ledges.length;
       for (const [start, len, scale] of tiers) {
-        tmpMatrix.makeScale(b.width * scale, b.height * len, b.depth * scale);
-        tmpMatrix.setPosition(cx, SLAB_HEIGHT + b.height * start, cz);
+        placeMatrix(cx, SLAB_HEIGHT + b.height * start, cz, b.width * scale, b.height * len, b.depth * scale, 0, tmpMatrix);
         mesh.setMatrixAt(k, tmpMatrix);
+        // A parapet rim at each roof line, a touch wider than the tier.
+        if (b.height > 2.2) {
+          const lip = Math.min(0.22, 0.04 * Math.min(b.width, b.depth) * scale + 0.06);
+          ledges.push(placeMatrix(cx, SLAB_HEIGHT + b.height * (start + len) - 0.06, cz, b.width * scale + lip, 0.32, b.depth * scale + lip));
+          ledgeColors.push(new THREE.Color(tmpColor).lerp(LEDGE_TINT, 0.75));
+          ledgeOf[i * 2 + 1] += 1;
+        }
         mesh.setColorAt(k, tmpColor);
         delays[k] = delay;
         seeds[k] = seed;
@@ -1182,7 +1404,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     mesh.computeBoundingSphere();
     cityGroup.add(mesh);
 
-    return { mesh, baseColors, dims, instBuilding, buildingInst, growSpread: spread };
+    // Hollow rim: four thin walls around the edge of a unit square.
+    const rim = mergeGeometries([
+      new THREE.BoxGeometry(0.05, 1, 1).translate(0.475, 0.5, 0),
+      new THREE.BoxGeometry(0.05, 1, 1).translate(-0.475, 0.5, 0),
+      new THREE.BoxGeometry(0.9, 1, 0.05).translate(0, 0.5, 0.475),
+      new THREE.BoxGeometry(0.9, 1, 0.05).translate(0, 0.5, -0.475),
+    ]);
+    const rims = addInstanced(rim, parapetMaterial, ledges, { colors: ledgeColors, castShadow: true, receiveShadow: true, parent: lateParent });
+
+    return { mesh, baseColors, dims, instBuilding, buildingInst, centers, rims, rimColors: ledgeColors, ledgeOf, growSpread: spread };
   }
 
   /** Water tanks, AC units, and antennas with aircraft beacons on the tallest. */
@@ -1263,8 +1494,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
 
     const body = carBodyGeometry();
-    const head = new THREE.BoxGeometry(0.06, 0.14, 0.82).translate(1.02, 0.5, 0);
-    const tail = new THREE.BoxGeometry(0.06, 0.14, 0.82).translate(-1.02, 0.5, 0);
+    const head = mergeGeometries([
+      new THREE.BoxGeometry(0.06, 0.12, 0.22).translate(1.06, 0.48, 0.3),
+      new THREE.BoxGeometry(0.06, 0.12, 0.22).translate(1.06, 0.48, -0.3),
+    ]);
+    const tail = mergeGeometries([
+      new THREE.BoxGeometry(0.06, 0.1, 0.26).translate(-1.06, 0.5, 0.3),
+      new THREE.BoxGeometry(0.06, 0.1, 0.26).translate(-1.06, 0.5, -0.3),
+    ]);
     const blank = cars.map(() => new THREE.Matrix4());
     const colors = cars.map(() => new THREE.Color(CAR_COLORS[Math.floor(rand() * CAR_COLORS.length)]));
 
@@ -1272,6 +1509,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       addInstanced(body, carMaterial, blank, { colors, castShadow: true, parent }),
       addInstanced(head, headlightMaterial, blank, { parent }),
       addInstanced(tail, taillightMaterial, blank, { parent }),
+      addInstanced(carGlassGeometry(), carGlassMaterial, blank, { parent }),
+      addInstanced(carWheelGeometry(), tyreMaterial, blank, { parent }),
     ];
     for (const m of meshes) {
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1308,7 +1547,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const edge = Math.min(car.t, lane.length - car.t);
       const s = smooth(THREE.MathUtils.clamp((edge - fade) / 3, 0, 1));
 
-      tmpMatrix.compose(tmpVec.set(x, y, z), tmpQuat.setFromAxisAngle(yAxis, heading), tmpScale.set(s, s, s));
+      placeMatrix(x, y, z, s, s, s, heading, tmpMatrix);
       for (const m of traffic.meshes) m.setMatrixAt(i, tmpMatrix);
     });
     for (const m of traffic.meshes) m.instanceMatrix.needsUpdate = true;
@@ -1332,7 +1571,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       el.append(name, count);
 
       const obj = new CSS2DObject(el);
-      obj.position.set(d.x + d.width / 2, SLAB_HEIGHT + d.maxHeight + 2.5, d.y + d.depth / 2);
+      const [lx, lz] = warp.point(d.x + d.width / 2, d.y + d.depth / 2);
+      obj.position.set(lx, SLAB_HEIGHT + d.maxHeight + 2.5, lz);
       obj.center.set(0.5, 1);
       scene.add(obj);
       return { obj, el, priority, w: 0, h: 0 };
@@ -1415,7 +1655,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const now = currentView();
     const size = Math.max(b.height, b.width * 2.5);
     return {
-      target: new THREE.Vector3(b.x + b.width / 2, SLAB_HEIGHT + b.height * 0.5, b.y + b.depth / 2),
+      target: new THREE.Vector3(city.centers[index * 3], SLAB_HEIGHT + b.height * 0.5, city.centers[index * 3 + 1]),
       radius: THREE.MathUtils.clamp(size * 1.7 + 14, 20, 260),
       polar: THREE.MathUtils.clamp(now.polar, THREE.MathUtils.degToRad(45), THREE.MathUtils.degToRad(66)),
       azimuth: now.azimuth,
@@ -1458,13 +1698,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   // Buckets buildings into a coarse grid so the camera can cheaply check the
   // few buildings around it each frame.
-  function buildCollisionGrid(buildings) {
+  function buildCollisionGrid(buildings, centers) {
     const grid = new Map();
     buildings.forEach((b, i) => {
-      const x0 = Math.floor((b.x - 1) / COLLISION_CELL);
-      const x1 = Math.floor((b.x + b.width + 1) / COLLISION_CELL);
-      const z0 = Math.floor((b.y - 1) / COLLISION_CELL);
-      const z1 = Math.floor((b.y + b.depth + 1) / COLLISION_CELL);
+      const cx = centers[i * 3];
+      const cz = centers[i * 3 + 1];
+      const r = centers[i * 3 + 2] + 1;
+      const x0 = Math.floor((cx - r) / COLLISION_CELL);
+      const x1 = Math.floor((cx + r) / COLLISION_CELL);
+      const z0 = Math.floor((cz - r) / COLLISION_CELL);
+      const z1 = Math.floor((cz + r) / COLLISION_CELL);
       for (let x = x0; x <= x1; x++) {
         for (let z = z0; z <= z1; z++) {
           const key = `${x},${z}`;
@@ -1486,7 +1729,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     for (const i of list) {
       const b = city.buildings[i];
       const top = SLAB_HEIGHT + b.height + 1.2;
-      if (p.y < top && p.x > b.x - margin && p.x < b.x + b.width + margin && p.z > b.y - margin && p.z < b.y + b.depth + margin) {
+      const r = city.centers[i * 3 + 2] + margin;
+      if (p.y < top && Math.abs(p.x - city.centers[i * 3]) < r && Math.abs(p.z - city.centers[i * 3 + 1]) < r) {
         p.y = top;
       }
     }
@@ -1496,7 +1740,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   function clampTarget() {
     if (!city) return;
     const { bounds } = city;
-    const margin = DISTRICT_GAP * 2;
+    const margin = DISTRICT_GAP * 2 + warp.reach;
     const t = controls.target;
     const cx = THREE.MathUtils.clamp(t.x, bounds.minX - margin, bounds.maxX + margin);
     const cy = THREE.MathUtils.clamp(t.y, 0, bounds.maxHeight + SLAB_HEIGHT);
@@ -1554,6 +1798,18 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     else if (i === hovered) tmpColor.lerp(WHITE, 0.22);
     for (let k = first; k < first + count; k++) city.mesh.setColorAt(k, tmpColor);
     city.mesh.instanceColor.needsUpdate = true;
+
+    // Roof rims follow their building into and out of the dimmed state.
+    if (city.rims) {
+      const dim = city.dims[first] > 0.5;
+      const r0 = city.ledgeOf[i * 2];
+      for (let r = r0; r < r0 + city.ledgeOf[i * 2 + 1]; r++) {
+        tmpColor.copy(city.rimColors[r]);
+        if (dim) tmpColor.lerp(DIM_COLOR, 0.8);
+        city.rims.setColorAt(r, tmpColor);
+      }
+      city.rims.instanceColor.needsUpdate = true;
+    }
   }
 
   function placeEdges(edges, i) {
@@ -1563,8 +1819,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     const b = city.buildings[i];
     const pad = 0.12;
-    edges.scale.set(b.width + pad, b.height + pad * 0.5, b.depth + pad);
-    edges.position.set(b.x + b.width / 2, SLAB_HEIGHT, b.y + b.depth / 2);
+    placeMatrix(b.x + b.width / 2, SLAB_HEIGHT, b.y + b.depth / 2, b.width + pad, b.height + pad * 0.5, b.depth + pad, 0, edges.matrix);
+    edges.matrixWorldNeedsUpdate = true;
     edges.visible = true;
   }
 
@@ -1824,7 +2080,8 @@ function createBuildingMaterials(uniforms) {
         varying vec3 vCityNormal;
         varying float vSeed;
         varying float vDim;
-        varying float vTop;`
+        varying float vTop;
+        varying vec2 vFace;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -1840,7 +2097,16 @@ function createBuildingMaterials(uniforms) {
         vCityNormal = normal;
         vSeed = aSeed;
         vDim = aDim;
-        vTop = cityTop;`
+        vTop = cityTop;
+        // Position across this face (0..1) and the face's width in world
+        // units, so windows can be fitted to each face exactly.
+        bool cityXFace = abs(normal.x) > 0.5;
+        float cityAlong = cityXFace ? transformed.z : transformed.x;
+        float cityWidth = 1.0;
+        #ifdef USE_INSTANCING
+          cityWidth = cityXFace ? length(instanceMatrix[2].xyz) : length(instanceMatrix[0].xyz);
+        #endif
+        vFace = vec2(cityAlong + 0.5, cityWidth);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -1853,6 +2119,7 @@ function createBuildingMaterials(uniforms) {
         varying float vSeed;
         varying float vDim;
         varying float vTop;
+        varying vec2 vFace;
         float cityHash(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 45.32);
@@ -1862,41 +2129,72 @@ function createBuildingMaterials(uniforms) {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        if (abs(vCityNormal.y) < 0.5) {
-          float u = abs(vCityNormal.x) > 0.5 ? vCityPos.z : vCityPos.x;
-          vec2 cell = vec2(u / 0.9, (vCityPos.y - 0.85) / 1.1);
+        // Interpolated varyings carry tiny float errors that a hash turns
+        // into per-pixel static, so snap the seed to an exact integer.
+        float seed = floor(vSeed + 0.5);
+        // A soft darkening towards the street, like light bouncing less there.
+        diffuseColor.rgb *= mix(0.72, 1.0, smoothstep(0.35, 4.0, vCityPos.y));
+        if (vCityNormal.y > 0.5) {
+          // Roofs: gravel grey with a hint of the building's colour.
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.09, 0.105), 0.78);
+        } else if (abs(vCityNormal.y) < 0.5) {
+          // Four facade styles, picked by seed: office grid, glass curtain
+          // wall, small residential windows and long ribbon windows.
+          float style = mod(seed, 4.0);
+          vec2 size = vec2(0.9, 1.1);
+          vec4 open = vec4(0.22, 0.3, 0.78, 0.8); // window x0, y0, x1, y1 in a cell
+          if (style > 0.5 && style < 1.5) { size = vec2(1.5, 1.05); open = vec4(0.05, 0.1, 0.95, 0.95); }
+          else if (style > 1.5 && style < 2.5) { size = vec2(1.15, 1.2); open = vec4(0.3, 0.26, 0.7, 0.76); }
+          else if (style > 2.5) { size = vec2(2.6, 1.0); open = vec4(0.03, 0.3, 0.97, 0.74); }
+
+          // A whole number of window columns on every face, centred.
+          float cols = max(1.0, floor(vFace.y / size.x + 0.5));
+          vec2 cell = vec2(vFace.x * cols, (vCityPos.y - 0.95) / size.y);
           vec2 id = floor(cell);
           vec2 f = fract(cell);
           vec2 fw = max(fwidth(cell), vec2(1e-4));
-          vec2 lo = smoothstep(vec2(0.26, 0.28) - fw, vec2(0.26, 0.28) + fw, f);
-          vec2 hi = 1.0 - smoothstep(vec2(0.74, 0.74) - fw, vec2(0.74, 0.74) + fw, f);
+          vec2 lo = smoothstep(open.xy - fw, open.xy + fw, f);
+          vec2 hi = 1.0 - smoothstep(open.zw - fw, open.zw + fw, f);
           // Keep windows off the ground floor and away from each roof line.
-          float rows = step(0.0, cell.y) * step((id.y + 0.8) * 1.1 + 0.85, vTop - 0.2);
+          float rows = step(0.0, cell.y) * step((id.y + 1.0) * size.y + 0.95, vTop - 0.15);
           float win = lo.x * hi.x * lo.y * hi.y * rows;
 
-          // Interpolated varyings carry tiny float errors that a hash turns
-          // into per-pixel static, so snap seed and face to exact integers.
-          float seed = floor(vSeed + 0.5);
           float face = dot(floor(vCityNormal + 0.5), vec3(2.0, 0.0, 5.0));
           float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
-          float lit = step(0.68, r);
-          vec3 warm = mix(vec3(1.0, 0.64, 0.30), vec3(1.0, 0.84, 0.58), cityHash(id * 1.31 + seed));
-          vec3 cool = vec3(0.55, 0.74, 1.0);
-          vec3 tint = mix(warm, cool, step(0.88, cityHash(id + 3.7 + seed)));
+          // Whole floors tend to be lit or dark together, like offices.
+          float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
+          float lit = step(0.66 - floorLit * 0.2, r);
+          vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
+          vec3 cool = vec3(0.6, 0.78, 1.0);
+          vec3 tint = mix(warm, cool, step(0.86, cityHash(id + 3.7 + seed)));
 
           // Far away, cells shrink below a pixel: fade to their average.
           float detail = clamp(1.5 - max(fw.x, fw.y) * 3.0, 0.0, 1.0);
-          float coverage = 0.48 * 0.46;
+          float coverage = (open.z - open.x) * (open.w - open.y);
           float avgRows = step(1.5, vCityPos.y) * step(vCityPos.y, vTop - 0.5);
-          float glow = mix(coverage * 0.32 * avgRows, win * lit, detail);
-          float glass = mix(coverage * 0.68 * avgRows, win * (1.0 - lit), detail);
+          float glow = mix(coverage * 0.42 * avgRows, win * lit, detail);
+          float glass = mix(coverage * 0.58 * avgRows, win * (1.0 - lit), detail);
 
-          diffuseColor.rgb *= 1.0 - glass * 0.6;
+          // Dark glass catches a little of the evening sky.
+          diffuseColor.rgb *= 1.0 - glass * 0.55;
+          vec3 skyGlint = vec3(0.1, 0.14, 0.24) * (0.6 + 0.4 * smoothstep(0.0, 60.0, vCityPos.y));
+          totalEmissiveRadiance += skyGlint * glass * (1.0 - vDim * 0.9);
           totalEmissiveRadiance += tint * glow * uWindow * (1.0 - vDim * 0.9);
+
+          // Lit shopfronts and lobbies along the ground floor of most blocks.
+          if (cityHash(vec2(seed, 7.3)) > 0.35) {
+            float shopCols = max(1.0, floor(vFace.y / 1.6 + 0.5));
+            float sx = fract(vFace.x * shopCols);
+            float fwx = max(fwidth(vFace.x * shopCols), 1e-4);
+            float pane = smoothstep(0.08 - fwx, 0.08 + fwx, sx) * (1.0 - smoothstep(0.92 - fwx, 0.92 + fwx, sx));
+            float band = smoothstep(0.42, 0.46, vCityPos.y) * (1.0 - smoothstep(0.84, 0.88, vCityPos.y));
+            vec3 shop = mix(vec3(1.0, 0.78, 0.5), vec3(0.75, 0.9, 1.0), step(0.75, cityHash(vec2(seed, face))));
+            totalEmissiveRadiance += shop * band * mix(0.55, pane, detail) * 0.9 * (1.0 - vDim * 0.9);
+          }
         }`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v3';
+  material.customProgramCacheKey = () => 'codecity-building-v4';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {
@@ -1910,7 +2208,46 @@ function createBuildingMaterials(uniforms) {
   return { material, depthMaterial };
 }
 
-/** Soft radial gradient used for the pools of light under street lamps. */
+/**
+ * A leafy crown: a few overlapping lobes, each pushed in and out by a smooth
+ * function of position (so shared corners move together and never crack).
+ * Roughly 2 wide and centred on the origin.
+ */
+function createCrownGeometry() {
+  const lobes = [
+    [0, 0, 0, 0.95],
+    [0.5, 0.22, 0.26, 0.66],
+    [-0.46, 0.12, -0.3, 0.7],
+    [0.04, 0.52, -0.08, 0.62],
+    [-0.2, -0.1, 0.45, 0.55],
+  ];
+  const parts = lobes.map(([x, y, z, r]) => {
+    const g = new THREE.IcosahedronGeometry(r, 1);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const vx = p.getX(i);
+      const vy = p.getY(i);
+      const vz = p.getZ(i);
+      const bump = 1 + 0.13 * Math.sin(vx * 5.1 + vy * 2.7 + x * 3) * Math.cos(vz * 4.3 - vy * 1.9 + z * 5);
+      p.setXYZ(i, x + vx * bump, y + vy * bump * 0.92, z + vz * bump);
+    }
+    return g;
+  });
+  const merged = mergeGeometries(parts);
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/** A conifer: three stacked cones, base at y = 0, about 2.4 tall. */
+function createFirGeometry() {
+  return mergeGeometries([
+    new THREE.ConeGeometry(0.95, 1.3, 8).translate(0, 0.65, 0),
+    new THREE.ConeGeometry(0.72, 1.15, 8).translate(0, 1.3, 0),
+    new THREE.ConeGeometry(0.46, 1.0, 8).translate(0, 1.95, 0),
+  ]);
+}
+
+/** Soft cloud puffs, drawn once into a canvas texture. */
 function createCloudTexture() {
   const size = 256;
   const canvas = document.createElement('canvas');

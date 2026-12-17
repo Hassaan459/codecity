@@ -24,7 +24,8 @@ const BRIDGE_DECK = 0.7; // height of the bridge's road surface
 
 /**
  * @returns {{
- *   river: {axis: 'x'|'z', sign: 1|-1, near: number, far: number, samples: Array<{a:number, near:number, far:number}>} | null,
+ *   river: {axis: 'x'|'z', sign: 1|-1, near: number, far: number, samples: Array<{a:number, near:number, far:number}>,
+ *           islands: Array<{a:number, c:number, len:number, wid:number, seed:number}>} | null,
  *   bridge: {x1:number, z1:number, x2:number, z2:number, width:number, deck:number, waterFrom:number, waterTo:number} | null,
  *   streets: Array<[number, number, number, number, {lamps:number, dashes:boolean, cars:boolean, elev?:number}]>,
  *   houses: Array<{x:number, z:number, w:number, d:number, h:number, turn:boolean, tone:number, lit:number}>,
@@ -50,24 +51,31 @@ export function planOutskirts(bounds, anchor, seed) {
   const axis = side < 2 ? 'x' : 'z';
   const sign = side % 2 === 0 ? -1 : 1;
   const span = Math.max(spanX, spanZ);
-  const width = Math.min(120, Math.max(46, span * 0.17));
+  const width = Math.min(120, Math.max(40, span * (0.12 + rand() * 0.1)));
   const edge = axis === 'x' ? (sign > 0 ? maxX : minX) : sign > 0 ? maxZ : minZ;
-  const near = edge + sign * RIVER_SETBACK; // the closest the near bank ever comes
+  const near = edge + sign * (RIVER_SETBACK + rand() * 10); // the closest the near bank ever comes
 
   // The river meanders: its course swings away from the city (never towards
   // it) and its width swells and narrows, both along smooth seeded curves.
-  const swing = Math.min(70, width * 0.9);
-  const k1 = (Math.PI * 2) / (260 + rand() * 260);
-  const k2 = (Math.PI * 2) / (90 + rand() * 90);
-  const k3 = (Math.PI * 2) / (180 + rand() * 200);
-  const p1 = rand() * 6.28;
-  const p2 = rand() * 6.28;
-  const p3 = rand() * 6.28;
-  const offsetAt = (a) => swing * (0.5 + 0.35 * Math.sin(a * k1 + p1) + 0.15 * Math.sin(a * k2 + p2));
-  const widthAt = (a) => width * (1 + 0.22 * Math.sin(a * k3 + p3));
+  // How lazy or restless the meander is, and how much the width varies, are
+  // themselves seeded, so no two rivers share a shape.
+  const swing = Math.min(95, width * (0.5 + rand() * 1.1));
+  const wave = (minLen, maxLen) => ({ k: (Math.PI * 2) / (minLen + rand() * (maxLen - minLen)), p: rand() * 6.28 });
+  const bends = [wave(240, 560), wave(110, 220), wave(55, 110), wave(30, 55)];
+  const bendMix = [0.5, 0.28 + rand() * 0.12, 0.12 + rand() * 0.08, 0.04];
+  const bendTotal = bendMix.reduce((s, m) => s + m, 0);
+  const swell = [wave(160, 380), wave(60, 120)];
+  const swellAmt = 0.15 + rand() * 0.2;
+  const offsetAt = (a) => {
+    let s = 0;
+    bends.forEach((b, i) => (s += bendMix[i] * Math.sin(a * b.k + b.p)));
+    return swing * (0.5 + (0.5 * s) / bendTotal); // always 0..swing
+  };
+  const widthAt = (a) =>
+    width * (1 + swellAmt * (0.7 * Math.sin(a * swell[0].k + swell[0].p) + 0.3 * Math.sin(a * swell[1].k + swell[1].p)));
   const nearAt = (a) => near + sign * offsetAt(a);
   const farAt = (a) => nearAt(a) + sign * widthAt(a);
-  const far = near + sign * (swing + width * 1.22); // beyond the furthest the far bank reaches
+  const far = near + sign * (swing + width * (1 + swellAmt) + 2); // beyond the furthest the far bank reaches
 
   // Sampled banks for drawing; the river runs off into the fog both ways.
   const riverAlongMin = (axis === 'x' ? minZ : minX) - reach * 20;
@@ -75,7 +83,26 @@ export function planOutskirts(bounds, anchor, seed) {
   const samples = [];
   const step = Math.max(4, (riverAlongMax - riverAlongMin) / 3000);
   for (let a = riverAlongMin; a <= riverAlongMax + step; a += step) samples.push({ a, near: nearAt(a), far: farAt(a) });
-  const river = { axis, sign, near, far, samples };
+  // Now and then a wooded island splits the stream where it runs wide, kept
+  // clear of the bridge.
+  const islands = [];
+  const cityMid = axis === 'x' ? (minZ + maxZ) / 2 : (minX + maxX) / 2;
+  const bridgeGuess = axis === 'x' ? anchor.z : anchor.x;
+  const islandCount = Math.floor(rand() * 3.2);
+  for (let i = 0; i < islandCount * 4 && islands.length < islandCount; i++) {
+    const a = cityMid + (rand() - 0.5) * (span + reach * 1.6);
+    const w = widthAt(a);
+    if (w < 52 || Math.abs(a - bridgeGuess) < 70 || islands.some((s) => Math.abs(s.a - a) < 90)) continue;
+    islands.push({
+      a,
+      c: nearAt(a) + sign * w * (0.4 + rand() * 0.2), // centre, across the river
+      len: 22 + rand() * 40,
+      wid: w * (0.18 + rand() * 0.14),
+      seed: rand(),
+    });
+  }
+
+  const river = { axis, sign, near, far, samples, islands };
 
   // Distance out from the near bank at that point, positive towards (and
   // past) the far bank; plus the local width.
@@ -124,7 +151,7 @@ export function planOutskirts(bounds, anchor, seed) {
   // cross streets.
   seg(alongMin, farRoad, alongMax, farRoad, busy);
   const farDepth = reach * 0.75;
-  for (let o = RING_SPACING; o <= farDepth; o += RING_SPACING) {
+  for (let o = RING_SPACING; o <= farDepth; o += RING_SPACING * (0.7 + rand() * 0.6)) {
     seg(alongMin + o * 0.5, farRoad + sign * o, alongMax - o * 0.5, farRoad + sign * o, quiet);
   }
   for (let a = alongMin + CROSS_SPACING * 0.5; a < alongMax; a += CROSS_SPACING * (0.8 + rand() * 0.4)) {
@@ -149,7 +176,7 @@ export function planOutskirts(bounds, anchor, seed) {
     if (s) streets.push([...s, opts]);
   };
 
-  for (let o = HALF + RING_SPACING; o <= reach; o += RING_SPACING) {
+  for (let o = HALF + RING_SPACING * (0.8 + rand() * 0.4); o <= reach; o += RING_SPACING * (0.7 + rand() * 0.6)) {
     const x1 = minX - o;
     const x2 = maxX + o;
     const z1 = minZ - o;

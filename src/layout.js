@@ -197,7 +197,7 @@ function arrangeDistricts(districts, anchor, rand) {
 
   // Now and then a column pulls away from its neighbour, leaving a wider lot
   // between them (it becomes a park), so streets don't all fall on a ruler.
-  const extras = rows.map((row) => row.map((_, i) => (i < row.length - 1 && rand() < 0.3 ? 8 + rand() * 10 : 0)));
+  const extras = rows.map((row) => row.map((_, i) => (i < row.length - 1 && rand() < 0.4 ? 8 + rand() * 12 : 0)));
   const rowWidths = rows.map((row, r) => rowWidth(row) + extras[r].reduce((s, e) => s + e, 0));
   const cityWidth = Math.max(...rowWidths);
 
@@ -525,7 +525,7 @@ function gridMetrics(files, rand) {
     let sinceAlley = 0;
     for (let i = 0; i < count; i++) {
       starts.push(pos);
-      sizes.push(cell * (0.8 + rand() * 0.45));
+      sizes.push(cell * (0.78 + rand() * 0.55));
       pos += sizes[i];
       sinceAlley += 1;
       const alley = i < count - 1 && sinceAlley >= 2 && (sinceAlley >= 6 || rand() < 0.3);
@@ -682,12 +682,12 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
 
     // Rectangular footprints in either orientation, nudged off-centre a
     // little, so blocks don't read as a perfect pegboard.
-    const aspect = 0.76 + rand() * 0.24;
+    const aspect = 0.66 + rand() * 0.34;
     const wide = rand() < 0.5;
     const width = Math.max(roomX * fill * (wide ? 1 : aspect), 0.3);
     const depth = Math.max(roomZ * fill * (wide ? aspect : 1), 0.3);
-    const offX = (roomX - width) * (rand() - 0.5) * 0.7;
-    const offZ = (roomZ - depth) * (rand() - 0.5) * 0.7;
+    const offX = (roomX - width) * (rand() - 0.5) * 0.95;
+    const offZ = (roomZ - depth) * (rand() - 0.5) * 0.95;
     const height = fileHeight(fileSize);
 
     ctx.buildings.push({
