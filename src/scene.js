@@ -49,6 +49,7 @@ const SELECT_EDGE_COLOR = '#ffb547';
 const DIM_COLOR = new THREE.Color('#1a2132');
 const WHITE = new THREE.Color('#ffffff');
 const LEDGE_TINT = new THREE.Color('#5d6577');
+const BALCONY_TINT = new THREE.Color('#8d939c');
 const TREE_COLORS = ['#2b6a43', '#33784b', '#3d8452', '#285d3c', '#4a7f45', '#5d8a3e', '#36704f'];
 const CONIFER_COLORS = ['#1f4d36', '#245a3d', '#1b4532', '#2b5e45'];
 const CAR_COLORS = ['#d9dee8', '#2a2f3a', '#a3242c', '#2456a0', '#e8e2d4', '#5a606b', '#8a7248', '#1e7a6a', '#c9a227'];
@@ -62,6 +63,20 @@ const DASH_LENGTH = 2.2;
 const DASH_GAP = 2.4;
 const DASH_WIDTH = 0.26;
 const GROW_DURATION = 0.9; // seconds for one building to rise
+// Tower facades, picked by seed % 4: office grid, glass curtain wall,
+// residential and ribbon windows. Window cells are col x row world units;
+// open is the window inside a cell (x0, y0, x1, y1, as fractions). The
+// shader paints from this table and the ledges and balconies are placed from
+// it, so they line up. Rows of windows start FLOOR0 above the ground.
+const FACADES = [
+  { col: 0.9, row: 1.1, open: [0.2, 0.3, 0.8, 0.82] },
+  { col: 1.5, row: 1.05, open: [0.04, 0.12, 0.96, 0.96] },
+  { col: 1.15, row: 1.2, open: [0.27, 0.22, 0.73, 0.8] },
+  { col: 2.6, row: 1.0, open: [0.03, 0.3, 0.97, 0.76] },
+];
+const FLOOR0 = 0.95;
+const BALCONY_NEAR = 170; // balconies are drawn only this close to the camera
+const MAX_BALCONIES = 16000;
 const FLIGHT_DURATION = 1.6;
 const LABEL_LIMIT = 48;
 const COLLISION_CELL = 12;
@@ -477,6 +492,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const houseFarMaterial = createHouseFarMaterial();
   // Level-of-detail sets of the current city, re-sorted as the camera moves.
   let currentLods = [];
+  let balconyDirty = false; // a balcony colour changed: re-sort the LOD sets now
   const tyreMaterial = new THREE.MeshStandardMaterial({ color: '#16171b', roughness: 0.9 });
   const binMaterial = new THREE.MeshStandardMaterial({ color: '#2d4a3c', roughness: 0.6, metalness: 0.3 });
   const hydrantMaterial = new THREE.MeshStandardMaterial({ color: '#c23a2b', roughness: 0.5, metalness: 0.2 });
@@ -498,6 +514,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   // Unit box with its base at y = 0: instances only need scale + translate.
   const unitBox = () => new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  // A balcony, 1 wide and 1 deep (+z faces out from the wall): a slab and a
+  // railing round its three open sides. Base at y = 0.
+  const balconyGeometry = mergeGeometries([
+    new THREE.BoxGeometry(1, 0.07, 1).translate(0, 0.035, 0),
+    new THREE.BoxGeometry(1, 0.34, 0.06).translate(0, 0.24, 0.47),
+    new THREE.BoxGeometry(0.05, 0.34, 0.94).translate(0.475, 0.24, -0.03),
+    new THREE.BoxGeometry(0.05, 0.34, 0.94).translate(-0.475, 0.24, -0.03),
+    new THREE.BoxGeometry(1, 0.03, 0.08).translate(0, 0.42, 0.47),
+  ]);
   const edgesGeometry = new THREE.EdgesGeometry(unitBox());
   const hoverEdges = new THREE.LineSegments(edgesGeometry, new THREE.LineBasicMaterial({ color: HOVER_EDGE_COLOR }));
   const selectEdges = new THREE.LineSegments(edgesGeometry, new THREE.LineBasicMaterial({ color: SELECT_EDGE_COLOR }));
@@ -1939,6 +1964,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const ledges = [];
     const ledgeColors = [];
     const ledgeOf = new Int32Array(buildings.length * 2); // [first rim, count] per building
+    const balconyColors = new Array(buildings.length).fill(null);
+    const balconyBase = new Array(buildings.length).fill(null);
+    const balconyPlans = [];
+    const balconies = createLod([{ near: [{ geometry: balconyGeometry, material: parapetMaterial, tint: true }], far: [] }], BALCONY_NEAR);
 
     const mesh = new THREE.InstancedMesh(geometry, buildingMaterial, tierCount);
     mesh.customDepthMaterial = buildingDepthMaterial;
@@ -1970,16 +1999,39 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       buildingInst[i * 2] = k;
       buildingInst[i * 2 + 1] = tiers.length;
       ledgeOf[i * 2] = ledges.length;
+      const style = FACADES[seed % 4];
+      const heading = b.heading || 0;
+      const stone = new THREE.Color(tmpColor).lerp(LEDGE_TINT, 0.75);
+      const ledge = (y, h, w, d, lip) => {
+        ledges.push(placeMatrix(cx, y, cz, w + lip, h, d + lip, heading));
+        ledgeColors.push(stone);
+        ledgeOf[i * 2 + 1] += 1;
+      };
       for (const [start, len, scale] of tiers) {
-        placeMatrix(cx, SLAB_HEIGHT + b.height * start, cz, b.width * scale, b.height * len, b.depth * scale, b.heading || 0, tmpMatrix);
+        const w = b.width * scale;
+        const d = b.depth * scale;
+        const y0 = SLAB_HEIGHT + b.height * start;
+        const y1 = SLAB_HEIGHT + b.height * (start + len);
+        placeMatrix(cx, y0, cz, w, y1 - y0, d, heading, tmpMatrix);
         mesh.setMatrixAt(k, tmpMatrix);
-        // A parapet rim at each roof line, a touch wider than the tier.
         if (b.height > 2.2) {
-          const lip = Math.min(0.22, 0.04 * Math.min(b.width, b.depth) * scale + 0.06);
-          ledges.push(placeMatrix(cx, SLAB_HEIGHT + b.height * (start + len) - 0.06, cz, b.width * scale + lip, 0.32, b.depth * scale + lip, b.heading || 0));
-          ledgeColors.push(new THREE.Color(tmpColor).lerp(LEDGE_TINT, 0.75));
-          ledgeOf[i * 2 + 1] += 1;
+          // A parapet rim at each roof line, a touch wider than the tier.
+          const lip = Math.min(0.22, 0.04 * Math.min(w, d) + 0.06);
+          ledge(y1 - 0.06, 0.32, w, d, lip);
+          // A projecting cornice just under it on masonry-style towers.
+          if (seed % 4 !== 1 && y1 - y0 > 3) ledge(y1 - 0.42, 0.12, w, d, lip + 0.14);
+          // Belt courses every few floors, on the floor lines.
+          if ((seed % 4 === 0 || seed % 4 === 2) && y1 - y0 > 5) {
+            const every = 3 + (seed % 3);
+            for (let f = every; FLOOR0 + f * style.row < y1 - 1.2; f += every) {
+              const y = FLOOR0 + f * style.row;
+              if (y > y0 + 0.5) ledge(y - 0.04, 0.07, w, d, 0.16);
+            }
+          }
+          // Shopfront cornice over the ground floor.
+          if (start === 0) ledge(FLOOR0 - 0.08, 0.09, w, d, 0.2);
         }
+        if (start === 0 && seed % 4 === 2) addBalconies(b, i, w, d, y0, y1, style, cx, cz, heading);
         mesh.setColorAt(k, tmpColor);
         delays[k] = delay;
         seeds[k] = seed;
@@ -2010,8 +2062,58 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       new THREE.BoxGeometry(0.9, 1, 0.05).translate(0, 0.5, -0.475),
     ]);
     const rims = addInstanced(rim, parapetMaterial, ledges, { colors: ledgeColors, castShadow: true, receiveShadow: true, parent: lateParent });
+    // Within a budget, so a huge repo's balconies don't swamp the frame:
+    // whole buildings at a time, in a stable shuffled order.
+    let budget = MAX_BALCONIES;
+    for (const plan of balconyPlans.sort((a, b) => a.order - b.order)) {
+      if (plan.mats.length > budget) continue;
+      budget -= plan.mats.length;
+      balconyColors[plan.i] = plan.color;
+      balconyBase[plan.i] = plan.color.clone();
+      for (const m of plan.mats) balconies.add(0, m, plan.color);
+    }
+    balconies.flush(lateParent);
 
-    return { mesh, baseColors, dims, instBuilding, buildingInst, centers, rims, rimColors: ledgeColors, ledgeOf, growSpread: spread };
+    return {
+      mesh, baseColors, dims, instBuilding, buildingInst, centers, rims, rimColors: ledgeColors, ledgeOf, growSpread: spread,
+      balconyColors, balconyBase,
+    };
+
+    /**
+     * Balconies on residential towers: a slab and railing under some window
+     * columns, floor after floor, on every face. Each building's balconies
+     * share one colour object so dimming can recolour them together.
+     */
+    function addBalconies(b, i, w, d, y0, y1, style, cx, cz, heading) {
+      const h = hashString(`balcony${i}`);
+      if (y1 - y0 < 4 || h % 10 < 3) return;
+      const color = new THREE.Color(baseColors[i * 3], baseColors[i * 3 + 1], baseColors[i * 3 + 2]).lerp(BALCONY_TINT, 0.72);
+      const mats = [];
+      balconyPlans.push({ i, color, mats, order: (h >> 8) % 1000 });
+      const pattern = (h >> 4) % 3; // every column, every other one, or paired
+      const faces = [
+        [w, d / 2, heading],
+        [w, -d / 2, heading + Math.PI],
+        [d, w / 2, heading + Math.PI / 2],
+        [d, -w / 2, heading - Math.PI / 2],
+      ];
+      faces.forEach(([width, out, turn], face) => {
+        const cols = Math.max(1, Math.round(width / style.col));
+        const cw = width / cols;
+        for (let c = 0; c < cols; c++) {
+          if (pattern === 1 && (c + face) % 2) continue;
+          if (pattern === 2 && c % 3 === 1) continue;
+          // The shader counts columns from the tower's local -x (or -z)
+          // end on both opposite faces, so the same offset fits both.
+          const along = (c + 0.5) * cw - width / 2;
+          const off = out + Math.sign(out) * 0.17;
+          const [x, z] = face < 2 ? fromRect(b, along, off) : fromRect(b, off, along);
+          for (let f = 1; FLOOR0 + (f + 1) * style.row <= y1 - 0.15; f++) {
+            mats.push(placeMatrix(x, FLOOR0 + f * style.row - 0.02, z, cw * 0.84, 1, 0.34, turn));
+          }
+        }
+      });
+    }
   }
 
   /** Water tanks, AC units, and antennas with aircraft beacons on the tallest. */
@@ -2021,6 +2123,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const boxes = [];
     const antennas = [];
     const beacons = [];
+    const bulkheads = [];
 
     const byHeight = buildings.map((b, i) => i).sort((a, b) => buildings[b].height - buildings[a].height);
     const antennaCount = Math.max(1, Math.round(buildings.length * 0.03));
@@ -2051,13 +2154,22 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       if (rw < 2 || rd < 2) return;
 
       const place = (w, d) => fromRect(b, (rand() - 0.5) * (rw - w - 0.5), (rand() - 0.5) * (rd - d - 0.5));
+      if (rw > 2.8 && rd > 2.8 && rand() < 0.7) {
+        // Stair and lift housing: a small boxy penthouse with its own rim.
+        const w = Math.min(2.4, rw * (0.25 + rand() * 0.15));
+        const d = Math.min(2.2, rd * (0.22 + rand() * 0.15));
+        const h = 0.7 + rand() * 0.5;
+        const [x, z] = place(w, d);
+        bulkheads.push(placeMatrix(x, roof, z, w, h, d, b.heading || 0));
+        bulkheads.push(placeMatrix(x, roof + h, z, w + 0.08, 0.07, d + 0.08, b.heading || 0));
+      }
       if (rand() < 0.3) {
         // Water towers on legs, like on old city roofs.
         const r = Math.min(rw, rd) * (0.2 + rand() * 0.1);
         const [x, z] = place(r, r);
         tanks.push(placeMatrix(x, roof, z, r, r * 1.5, r, b.heading || 0));
       }
-      const units = Math.floor(rand() * 3);
+      const units = Math.floor(rand() * (rw * rd > 16 ? 5 : 3));
       for (let u = 0; u < units; u++) {
         const w = 0.45 + rand() * 0.45;
         const d = 0.4 + rand() * 0.4;
@@ -2075,6 +2187,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       parent,
     });
     addInstanced(unitBox(), propMaterial, boxes, { colors: boxes.map(() => boxColor), castShadow: true, parent });
+    addInstanced(unitBox(), parapetMaterial, bulkheads, { colors: bulkheads.map(() => new THREE.Color('#545b68')), castShadow: true, parent });
     addInstanced(new THREE.CylinderGeometry(0.05, 0.09, 1, 5).translate(0, 0.5, 0), antennaMaterial, antennas, { parent });
     addInstanced(new THREE.SphereGeometry(0.2, 8, 6), beaconMaterial, beacons, { parent });
     return beacons.length > 0;
@@ -2569,6 +2682,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       city.rims.instanceColor.needsUpdate = true;
     }
+    // Balconies too (they're redrawn from these colours on the next sort).
+    const balcony = city.balconyColors?.[i];
+    if (balcony) {
+      balcony.copy(city.balconyBase[i]);
+      if (city.dims[first] > 0.5) balcony.lerp(DIM_COLOR, 0.8);
+      balconyDirty = true;
+    }
   }
 
   function placeEdges(edges, i) {
@@ -2779,7 +2899,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     updateDepthAndFog();
 
     if (city) {
-      for (const lod of city.lods) lod.update(camera.position, now);
+      for (const lod of city.lods) lod.update(camera.position, now, balconyDirty);
+      balconyDirty = false;
       const grown = now - growStart > (city.growSpread || 1) + 0.3 + GROW_DURATION;
       // Redraw shadows while the city grows, and twice more once it's done.
       if (!grown) shadowFrames = 2;
@@ -2886,9 +3007,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
  *    fractions of the full height, and the rise scales the whole tower about
  *    its base, so tiers stay stacked while growing instead of each growing
  *    from its own floor.
- *  - Fragment: lit and unlit windows on the side faces, computed in world
- *    space and anti-aliased with fwidth so they never shimmer at a distance
- *    (far away they blend to an average glow instead of aliasing).
+ *  - Fragment: facades on the side faces, laid out from FACADES in world
+ *    space. Up close, windows are set back behind the wall by parallax, with
+ *    lit sills and dark heads in the reveal, frames and mullions in the
+ *    glass plane, rooms behind lit glass (interior mapping), and floor-line
+ *    and pilaster relief through the normal. The relief fades out as cells
+ *    shrink, and far away windows blend to an average glow, all anti-aliased
+ *    with fwidth so nothing shimmers at a distance. Real 3D ledges, cornices
+ *    and balconies are separate instanced meshes placed from the same table.
  * The shadow depth material gets the same rise, so shadows grow with the
  * buildings instead of appearing at full height.
  */
@@ -2913,7 +3039,12 @@ function createBuildingMaterials(uniforms) {
     transformed.y = cityTierY(transformed.y, cityGrow);
   `;
 
-  const material = new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0.08 });
+  const material = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.05 });
+  const glslVec = (a) => `vec${a.length}(${a.map((v) => v.toFixed(3)).join(', ')})`;
+  // Style table from FACADES, so the shader and the placed ledges agree.
+  const styleTable = FACADES.map(
+    (f, i) => `if (style == ${i}) { size = ${glslVec([f.col, f.row])}; open = ${glslVec(f.open)}; }`
+  ).join('\n          else ');
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uWindow = uniforms.uWindow;
@@ -2926,6 +3057,8 @@ function createBuildingMaterials(uniforms) {
         attribute float aDim;
         varying vec3 vCityPos;
         varying vec3 vCityNormal;
+        varying vec3 vCityN;
+        varying vec3 vCityT;
         varying float vSeed;
         varying float vDim;
         varying float vTop;
@@ -2936,19 +3069,25 @@ function createBuildingMaterials(uniforms) {
         `${growChunk}
         vec4 cityWorld = vec4(transformed, 1.0);
         float cityTop = cityTierY(1.0, cityGrow);
+        bool cityXFace = abs(normal.x) > 0.5;
+        mat3 cityBasis = mat3(modelMatrix);
         #ifdef USE_INSTANCING
           cityWorld = instanceMatrix * cityWorld;
           cityTop = (instanceMatrix * vec4(0.0, cityTop, 0.0, 1.0)).y;
+          cityBasis = cityBasis * mat3(instanceMatrix);
         #endif
         cityWorld = modelMatrix * cityWorld;
         vCityPos = cityWorld.xyz;
         vCityNormal = normal;
+        // World normal and the face's horizontal tangent (the direction its
+        // window columns are counted in): the facade relief is built on them.
+        vCityN = cityBasis * normal;
+        vCityT = cityBasis * (cityXFace ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
         vSeed = aSeed;
         vDim = aDim;
         vTop = cityTop;
         // Position across this face (0..1) and the face's width in world
         // units, so windows can be fitted to each face exactly.
-        bool cityXFace = abs(normal.x) > 0.5;
         float cityAlong = cityXFace ? transformed.z : transformed.x;
         float cityWidth = 1.0;
         #ifdef USE_INSTANCING
@@ -2965,6 +3104,8 @@ function createBuildingMaterials(uniforms) {
         uniform float uTime;
         varying vec3 vCityPos;
         varying vec3 vCityNormal;
+        varying vec3 vCityN;
+        varying vec3 vCityT;
         varying float vSeed;
         varying float vDim;
         varying float vTop;
@@ -2973,92 +3114,233 @@ function createBuildingMaterials(uniforms) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 45.32);
           return fract(p.x * p.y);
+        }
+        // Soft-edged inside test for a rectangle r = (x0, y0, x1, y1).
+        float cityBox(vec2 p, vec4 r, vec2 fw) {
+          vec2 lo = smoothstep(r.xy - fw, r.xy + fw, p);
+          vec2 hi = 1.0 - smoothstep(r.zw - fw, r.zw + fw, p);
+          return lo.x * lo.y * hi.x * hi.y;
+        }
+        // A room behind a window, by interior mapping: the view ray enters
+        // at p (cell units, 0..1 across and up) and travels d (cell units
+        // per unit of depth, depth 0..1). Returns how brightly the surface it
+        // hits is lit: ceiling brightest, then back wall, side walls, floor.
+        float cityRoom(vec2 p, vec3 d, float h) {
+          d.x = d.x >= 0.0 ? max(d.x, 1e-4) : min(d.x, -1e-4);
+          d.y = d.y >= 0.0 ? max(d.y, 1e-4) : min(d.y, -1e-4);
+          float tx = (step(0.0, d.x) - p.x) / d.x;
+          float ty = (step(0.0, d.y) - p.y) / d.y;
+          float tz = 1.0 / max(d.z, 1e-3);
+          float t = min(min(tx, ty), tz);
+          vec3 hit = vec3(p, 0.0) + d * t;
+          float tone;
+          if (t == tz) {
+            // Back wall, with a dark shape of furniture along the bottom.
+            float desk = step(hit.y, 0.22 + 0.18 * h) * step(abs(hit.x - 0.3 - 0.4 * h), 0.25);
+            tone = mix(0.8, 0.35, desk);
+          } else if (t == ty) {
+            tone = d.y > 0.0 ? 1.25 - 0.9 * length(hit.xz - vec2(0.5, 0.45)) : 0.42;
+          } else {
+            tone = 0.62;
+          }
+          return tone * mix(1.0, 0.72, clamp(hit.z, 0.0, 1.0));
         }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Interpolated varyings carry tiny float errors that a hash turns
+        // into per-pixel static, so snap the seed to an exact integer.
+        float seed = floor(vSeed + 0.5);
+        float dimK = 1.0 - vDim * 0.9;
+        vec3 cityShadeN = normalize(vCityN); // world-space normal after relief
+        float cityGloss = 0.0; // how much of the pixel is smooth glass
+        vec3 cityGlow = vec3(0.0);
+        bool cityIsWall = false;
+        // A soft darkening towards the street, like light bouncing less there.
+        diffuseColor.rgb *= mix(0.72, 1.0, smoothstep(0.35, 4.0, vCityPos.y));
+        if (vCityNormal.y > 0.5) {
+          // Roofs: gravel grey with a hint of the building's colour, and a
+          // little blotchiness so they don't read as flat paint.
+          float grit = cityHash(floor(vCityPos.xz * 1.7)) * 0.5 + cityHash(floor(vCityPos.xz * 0.6) + 3.1) * 0.5;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.09, 0.105), 0.78) * (0.88 + 0.22 * grit);
+        } else if (abs(vCityNormal.y) < 0.5) {
+          cityIsWall = true;
+          int style = int(mod(seed, 4.0));
+          vec2 size = vec2(1.0);
+          vec4 open = vec4(0.0);
+          ${styleTable}
+
+          vec3 N = cityShadeN;
+          vec3 T = normalize(vCityT);
+          vec3 V = normalize(cameraPosition - vCityPos);
+          // View direction in the face's frame: x along T, y up, z out.
+          vec3 vt = vec3(dot(V, T), V.y, max(dot(V, N), 0.15));
+
+          // Walls: the building's colour, toned towards concrete so it reads
+          // as a material, with faint panel-to-panel variation up close.
+          float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          vec3 wall = mix(diffuseColor.rgb, vec3(lum) * vec3(1.02, 0.98, 0.93), 0.28);
+
+          float cols = max(1.0, floor(vFace.y / size.x + 0.5));
+          vec2 cellSize = vec2(vFace.y / cols, size.y);
+          vec2 cell = vec2(vFace.x * cols, (vCityPos.y - ${FLOOR0.toFixed(2)}) / size.y);
+          vec2 id = floor(cell);
+          vec2 f = fract(cell);
+          vec2 fw = max(fwidth(cell), vec2(1e-4));
+          // detail: windows resolve (else fade to their average); relief:
+          // close enough for depth, frames and mullions to be worth drawing.
+          float detail = clamp(1.5 - max(fw.x, fw.y) * 3.0, 0.0, 1.0);
+          float relief = clamp(1.6 - max(fw.x, fw.y) * 14.0, 0.0, 1.0);
+          float panel = cityHash(floor(vec2(vFace.x * vFace.y / 2.7, vCityPos.y / 3.3)) + seed);
+          wall *= 1.0 + (panel - 0.5) * 0.07 * detail;
+
+          // Keep windows off the ground floor and away from each roof line.
+          float rows = step(0.0, cell.y) * step((id.y + 1.0) * size.y + ${FLOOR0.toFixed(2)}, vTop - 0.15);
+          float inOpen = cityBox(f, open, fw) * rows;
+
+          // Recessed glass: where the view ray meets the glass, set back
+          // 0.12 behind the wall (parallax). Inside the opening but off the
+          // glass, the ray hits the reveal: sill, head or jambs.
+          vec2 shift = clamp(-vt.xy / vt.z * 0.12 / cellSize, -0.35, 0.35) * relief;
+          vec2 g = f + shift;
+          float onGlass = cityBox(g, open, fw);
+          float reveal = inOpen * (1.0 - onGlass);
+          vec3 revealN = g.y < open.y ? vec3(0.0, 1.0, 0.0) : g.y > open.w ? vec3(0.0, -1.0, 0.0) : g.x < open.x ? T : -T;
+          float revealTone = revealN.y > 0.5 ? 0.9 : revealN.y < -0.5 ? 0.42 : 0.62;
+
+          // Frames and mullions sit in the glass plane.
+          vec2 frameW = 0.045 / cellSize;
+          float pane = cityBox(g, open + vec4(frameW, -frameW), fw);
+          float spanX = (open.z - open.x) * cellSize.x;
+          float mullions = floor(spanX / 0.8);
+          float bars = 0.0;
+          if (mullions >= 1.0) {
+            float u = (g.x - open.x) / (open.z - open.x) * (mullions + 1.0);
+            float dist = abs(fract(u + 0.5) - 0.5) / (mullions + 1.0) * spanX;
+            bars = 1.0 - smoothstep(0.025, 0.025 + fw.x * cellSize.x, dist);
+          }
+          if (style == 0 || style == 3) {
+            // A transom: the top light of office windows.
+            float ty = open.y + (open.w - open.y) * 0.76;
+            bars = max(bars, 1.0 - smoothstep(0.02, 0.02 + fw.y * cellSize.y, abs(g.y - ty) * cellSize.y));
+          }
+          pane *= 1.0 - bars * relief;
+          float frame = inOpen * onGlass * (1.0 - pane);
+          pane *= inOpen;
+          vec3 frameColor = style == 2 ? vec3(0.55, 0.55, 0.53) : style == 0 ? vec3(0.1, 0.09, 0.08) : vec3(0.07, 0.075, 0.085);
+
+          // Which rooms are lit: whole floors tend to go together.
+          float face = dot(floor(N + 0.5), vec3(2.0, 0.0, 5.0));
+          float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
+          float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
+          float lit = step(0.66 - floorLit * 0.2, r);
+          vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
+          vec3 tint = mix(warm, vec3(0.6, 0.78, 1.0), step(0.86, cityHash(id + 3.7 + seed)));
+          float paneGain = style == 1 ? 0.55 : 1.0;
+
+          // The lit room behind the glass, 1.4 deep, with blinds part way
+          // down in about half of them.
+          vec3 dir = vec3(-vt.x / cellSize.x, -vt.y / cellSize.y, vt.z / 1.4);
+          float roomTone = mix(0.85, cityRoom(g, dir, cityHash(id + seed * 0.53)), relief);
+          float blindDrop = step(0.5, cityHash(id + seed * 0.37 + 11.0)) * (0.15 + 0.6 * cityHash(id * 1.7 + seed + 2.3));
+          float blind = step(open.w - (open.w - open.y) * blindDrop, g.y);
+          float roomGlow = mix(roomTone, 0.3, blind);
+
+          // Far away, cells shrink below a pixel: fade to their average.
+          float coverage = (open.z - open.x) * (open.w - open.y);
+          float avgRows = step(1.5, vCityPos.y) * step(vCityPos.y, vTop - 0.5);
+          float glowNear = pane * lit * roomGlow;
+          float glow = mix(coverage * 0.4 * avgRows, glowNear, detail) * paneGain;
+
+          // Floor lines: a slab edge on every floor (not on curtain walls),
+          // lit along its top and shadowed under it; pilasters between the
+          // columns of office towers.
+          vec3 bumped = N;
+          if (style != 1) {
+            float band = (1.0 - smoothstep(0.07, 0.07 + fw.y, f.y)) * rows;
+            float top = smoothstep(0.035, 0.07, f.y) * band;
+            float under = smoothstep(0.93, 1.0, f.y) * step(0.0, cell.y);
+            wall *= 1.0 + band * 0.12 * detail - under * 0.18 * relief;
+            bumped += vec3(0.0, 1.0, 0.0) * (top - (band - top)) * 0.9 * relief;
+          }
+          if (style == 0) {
+            float edge = min(f.x, 1.0 - f.x) * cellSize.x;
+            float pil = 1.0 - smoothstep(0.05, 0.05 + fw.x * cellSize.x, edge);
+            bumped += T * sign(0.5 - f.x) * pil * 0.7 * relief;
+          }
+          bumped = normalize(mix(bumped, revealN, reveal * relief));
+
+          // Dark glass for unlit rooms; it gets its shine from the sky
+          // reflection (roughness and metalness below).
+          vec3 glassColor = vec3(0.014, 0.018, 0.026) * (0.7 + 0.6 * cityHash(id * 0.71 + seed + 5.0));
+          vec3 nearColor = mix(wall, wall * revealTone, reveal);
+          nearColor = mix(nearColor, frameColor, frame);
+          nearColor = mix(nearColor, glassColor, pane);
+          vec3 farColor = mix(wall, glassColor, coverage * 0.6 * avgRows);
+          diffuseColor.rgb = mix(farColor, nearColor, detail);
+          cityGloss = mix(coverage * 0.6 * avgRows, pane, detail);
+          cityShadeN = normalize(mix(N, bumped, detail));
+
+          vec3 skyGlint = vec3(0.03, 0.045, 0.085) * (0.6 + 0.4 * smoothstep(0.0, 60.0, vCityPos.y));
+          cityGlow += skyGlint * cityGloss * (1.0 - lit * detail) * dimK;
+          cityGlow += tint * glow * uWindow * dimK;
+
+          // The ground floor: a darker stone base, and on most blocks a lit
+          // shopfront of recessed plate glass, with a door in some bays.
+          float bays = max(1.0, floor(vFace.y / 1.6 + 0.5));
+          vec2 bayCell = vec2(vFace.x * bays, (vCityPos.y - 0.35) / 0.6);
+          vec2 bfw = max(fwidth(bayCell), vec2(1e-4));
+          if (vCityPos.y < ${FLOOR0.toFixed(2)}) {
+            diffuseColor.rgb = mix(wall, vec3(lum * 0.55 + 0.03), 0.55);
+            cityShadeN = N;
+            cityGloss = 0.0;
+            if (cityHash(vec2(seed, 7.3)) > 0.35) {
+              vec2 bf = fract(bayCell);
+              vec2 baySize = vec2(vFace.y / bays, 0.6);
+              float bayRelief = clamp(1.6 - max(bfw.x, bfw.y) * 14.0, 0.0, 1.0);
+              vec2 bshift = clamp(-vt.xy / vt.z * 0.1 / baySize, -0.3, 0.3) * bayRelief;
+              vec2 bg = bf + bshift;
+              float door = step(cityHash(floor(bayCell) + seed), 0.3);
+              vec4 shopOpen = vec4(0.07, door > 0.5 ? 0.02 : 0.13, 0.93, 0.86);
+              float bayOpen = cityBox(bf, shopOpen, bfw);
+              float bayGlass = cityBox(bg, shopOpen + vec4(0.03, 0.03, -0.03, -0.03), bfw) * bayOpen;
+              float bayReveal = bayOpen * (1.0 - cityBox(bg, shopOpen, bfw));
+              vec3 shop = mix(vec3(1.0, 0.78, 0.5), vec3(0.75, 0.9, 1.0), step(0.75, cityHash(vec2(seed, face))));
+              float shopTone = mix(0.85, cityRoom(bg, vec3(-vt.x / baySize.x, -vt.y / baySize.y, vt.z / 1.6), 0.4), bayRelief);
+              float bdetail = clamp(1.5 - max(bfw.x, bfw.y) * 3.0, 0.0, 1.0);
+              diffuseColor.rgb = mix(diffuseColor.rgb, frameColor, bayOpen * bdetail);
+              diffuseColor.rgb = mix(diffuseColor.rgb, glassColor, bayGlass * bdetail);
+              diffuseColor.rgb *= 1.0 - bayReveal * 0.4 * bdetail;
+              cityGloss = bayGlass * bdetail;
+              float band = smoothstep(0.42, 0.46, vCityPos.y) * (1.0 - smoothstep(0.84, 0.88, vCityPos.y));
+              cityGlow += shop * mix(0.5 * band, bayGlass * shopTone * (door > 0.5 ? 0.7 : 1.0), bdetail) * 0.9 * dimK;
+            }
+          }
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.05, cityGloss);`
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix(metalnessFactor, 0.0, cityGloss);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (cityIsWall) normal = normalize((viewMatrix * vec4(cityShadeN, 0.0)).xyz);`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        // Interpolated varyings carry tiny float errors that a hash turns
-        // into per-pixel static, so snap the seed to an exact integer.
-        float seed = floor(vSeed + 0.5);
-        // A soft darkening towards the street, like light bouncing less there.
-        diffuseColor.rgb *= mix(0.72, 1.0, smoothstep(0.35, 4.0, vCityPos.y));
-        if (vCityNormal.y > 0.5) {
-          // Roofs: gravel grey with a hint of the building's colour.
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.09, 0.105), 0.78);
-        } else if (abs(vCityNormal.y) < 0.5) {
-          // Four facade styles, picked by seed: office grid, glass curtain
-          // wall, small residential windows and long ribbon windows.
-          float style = mod(seed, 4.0);
-          vec2 size = vec2(0.9, 1.1);
-          vec4 open = vec4(0.22, 0.3, 0.78, 0.8); // window x0, y0, x1, y1 in a cell
-          if (style > 0.5 && style < 1.5) { size = vec2(1.5, 1.05); open = vec4(0.05, 0.1, 0.95, 0.95); }
-          else if (style > 1.5 && style < 2.5) { size = vec2(1.15, 1.2); open = vec4(0.3, 0.26, 0.7, 0.76); }
-          else if (style > 2.5) { size = vec2(2.6, 1.0); open = vec4(0.03, 0.3, 0.97, 0.74); }
-
-          // A whole number of window columns on every face, centred.
-          float cols = max(1.0, floor(vFace.y / size.x + 0.5));
-          vec2 cell = vec2(vFace.x * cols, (vCityPos.y - 0.95) / size.y);
-          vec2 id = floor(cell);
-          vec2 f = fract(cell);
-          vec2 fw = max(fwidth(cell), vec2(1e-4));
-          vec2 lo = smoothstep(open.xy - fw, open.xy + fw, f);
-          vec2 hi = 1.0 - smoothstep(open.zw - fw, open.zw + fw, f);
-          // Keep windows off the ground floor and away from each roof line.
-          float rows = step(0.0, cell.y) * step((id.y + 1.0) * size.y + 0.95, vTop - 0.15);
-          float win = lo.x * hi.x * lo.y * hi.y * rows;
-
-          float face = dot(floor(vCityNormal + 0.5), vec3(2.0, 0.0, 5.0));
-          float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
-          // Whole floors tend to be lit or dark together, like offices.
-          float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
-          float lit = step(0.66 - floorLit * 0.2, r);
-          vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
-          vec3 cool = vec3(0.6, 0.78, 1.0);
-          vec3 tint = mix(warm, cool, step(0.86, cityHash(id + 3.7 + seed)));
-
-          // Far away, cells shrink below a pixel: fade to their average.
-          float detail = clamp(1.5 - max(fw.x, fw.y) * 3.0, 0.0, 1.0);
-          float coverage = (open.z - open.x) * (open.w - open.y);
-          float avgRows = step(1.5, vCityPos.y) * step(vCityPos.y, vTop - 0.5);
-          // A lit room is brightest under its ceiling lights, and the big
-          // panes of a curtain wall would glare at full strength.
-          float room = mix(0.62, 1.12, smoothstep(open.y, open.w, f.y));
-          float paneGain = style > 0.5 && style < 1.5 ? 0.55 : 1.0;
-          // Blinds: in about half the rooms they're part way down, and the
-          // lit room only shows below them.
-          float blindDrop = step(0.5, cityHash(id + seed * 0.37 + 11.0)) * (0.15 + 0.6 * cityHash(id * 1.7 + seed + 2.3));
-          float belowBlind = step(f.y, open.w - (open.w - open.y) * blindDrop);
-          float shade = mix(0.22, 1.0, belowBlind);
-          float glow = mix(coverage * 0.42 * avgRows * paneGain, win * lit * room * paneGain * shade, detail);
-          float glass = mix(coverage * 0.58 * avgRows, win * (1.0 - lit), detail);
-
-          // A slightly paler band along every floor line (not on curtain
-          // walls), so the floors read even where windows are dark.
-          if (style < 0.5 || style > 1.5) {
-            float floorLine = (1.0 - smoothstep(0.0, 0.07 + fw.y, f.y)) * rows;
-            diffuseColor.rgb *= 1.0 + floorLine * 0.16 * detail;
-          }
-          // Dark glass catches a little of the evening sky.
-          diffuseColor.rgb *= 1.0 - glass * 0.55;
-          vec3 skyGlint = vec3(0.1, 0.14, 0.24) * (0.6 + 0.4 * smoothstep(0.0, 60.0, vCityPos.y));
-          totalEmissiveRadiance += skyGlint * glass * (1.0 - vDim * 0.9);
-          totalEmissiveRadiance += tint * glow * uWindow * (1.0 - vDim * 0.9);
-
-          // Lit shopfronts and lobbies along the ground floor of most blocks.
-          if (cityHash(vec2(seed, 7.3)) > 0.35) {
-            float shopCols = max(1.0, floor(vFace.y / 1.6 + 0.5));
-            float sx = fract(vFace.x * shopCols);
-            float fwx = max(fwidth(vFace.x * shopCols), 1e-4);
-            float pane = smoothstep(0.08 - fwx, 0.08 + fwx, sx) * (1.0 - smoothstep(0.92 - fwx, 0.92 + fwx, sx));
-            float band = smoothstep(0.42, 0.46, vCityPos.y) * (1.0 - smoothstep(0.84, 0.88, vCityPos.y));
-            vec3 shop = mix(vec3(1.0, 0.78, 0.5), vec3(0.75, 0.9, 1.0), step(0.75, cityHash(vec2(seed, face))));
-            totalEmissiveRadiance += shop * band * mix(0.55, pane, detail) * 0.9 * (1.0 - vDim * 0.9);
-          }
-        }`
+        totalEmissiveRadiance += cityGlow;`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v8';
+  material.customProgramCacheKey = () => 'codecity-building-v9';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {
