@@ -9,9 +9,11 @@
 //                  separated by narrow inner streets, up to MAX_BLOCK_DEPTH.
 //   Downtown       A seeded point (per repo) that can sit in a corner, on an
 //                  edge, in the middle or anywhere between. The heaviest
-//                  districts are placed nearest it, rows lean towards it, and
-//                  inside every block the tallest buildings face it, so the
-//                  skyline rises towards downtown and thins out at the edges.
+//                  districts are placed nearest it and rows lean towards it.
+//   Skyline        Towers gather around a few seeded hot spots: the downtown
+//                  core, some secondary centres, and a cluster or two inside
+//                  each neighbourhood, with heights mixed around them rather
+//                  than falling off in a smooth staircase.
 //   Parks          Leftover lots become parks instead of empty asphalt.
 //
 // Everything random comes from a PRNG seeded by the repo name, so a repo
@@ -93,6 +95,9 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 
   const { placed, rows, width: cityWidth, depth: cityDepth } = arrangeDistricts(districts, anchor, rand);
   const anchorWorld = { x: anchor.u * cityWidth, z: anchor.v * cityDepth };
+  // Heights get their own stream, so the street plan stays as it was.
+  const skyRand = mulberry32(hashString(`${String(seed).toLowerCase()}#skyline`));
+  const hotspots = pickHotspots(anchorWorld, cityWidth, cityDepth, skyRand);
 
   const buildings = [];
   const cityBlocks = [];
@@ -103,7 +108,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 
   placed.forEach((d, districtIndex) => {
     const start = buildings.length;
-    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand });
+    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand, skyRand, hotspots });
 
     let maxHeight = 0;
     let totalSize = 0;
@@ -147,6 +152,37 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 }
 
 // --- Downtown ------------------------------------------------------------------
+
+/**
+ * The places towers gather: the downtown core plus two to four secondary
+ * centres scattered over the city, each with a reach (r) and a pull (w).
+ */
+function pickHotspots(anchor, width, depth, rand) {
+  const size = Math.max(width, depth, 1);
+  const spots = [{ x: anchor.x, z: anchor.z, r: size * (0.22 + rand() * 0.1), w: 1 }];
+  const count = 2 + Math.floor(rand() * 3);
+  for (let i = 0; i < count; i++) {
+    let best = null;
+    // Of a few tries, keep the spot furthest from the others.
+    for (let t = 0; t < 6; t++) {
+      const p = { x: width * (0.08 + rand() * 0.84), z: depth * (0.08 + rand() * 0.84) };
+      const gap = Math.min(...spots.map((s) => Math.hypot(s.x - p.x, s.z - p.z)));
+      if (!best || gap > best.gap) best = { ...p, gap };
+    }
+    spots.push({ x: best.x, z: best.z, r: size * (0.08 + rand() * 0.1), w: 0.45 + rand() * 0.4 });
+  }
+  return spots;
+}
+
+/** How strongly the city's hot spots pull towers towards a point. */
+function cityPull(spots, x, z) {
+  let pull = 0;
+  for (const s of spots) {
+    const d = Math.hypot(x - s.x, z - s.z) / s.r;
+    pull = Math.max(pull, s.w * Math.exp(-d * d));
+  }
+  return pull;
+}
 
 /** Picks where downtown sits, as fractions (u across, v down) of the city. */
 function pickAnchor(rand) {
@@ -709,7 +745,7 @@ function placeBlock(block, x, y, anchor, ctx) {
     const ix = x + (flipX ? block.w - item.x - item.w : item.x);
     const iz = y + (flipZ ? block.d - item.y - item.d : item.y);
 
-    if (item.kind === 'grid') layoutGrid(block.files, block.grid, ix, iz, anchor, ctx);
+    if (item.kind === 'grid') layoutGrid(block.files, block.grid, ix, iz, ctx);
     else placeBlock(item.block, ix, iz, anchor, ctx);
   }
 
@@ -746,12 +782,14 @@ function placeBlock(block, x, y, anchor, ctx) {
 }
 
 /**
- * Fills a neighbourhood grid with buildings, tallest in the lots closest to
- * downtown. Buildings stand at the front of their lot, facing the street,
+ * Fills a neighbourhood grid with buildings. Each lot gets a score from the
+ * city's hot spots, from one to three local clusters of its own, and from
+ * chance; the biggest files take the best-scoring lots, so towers bunch up in
+ * a few places with lower buildings mixed in around them. Buildings stand at the front of their lot, facing the street,
  * leaving yards and courtyards behind; it also records the grid's blocks and
  * streets.
  */
-function layoutGrid(files, grid, x, y, anchor, ctx) {
+function layoutGrid(files, grid, x, y, ctx) {
   const { rand } = ctx;
   const cells = [];
   const segs = [];
@@ -774,7 +812,7 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
         const front = band.count === 1 ? (rand() < 0.5 ? -1 : 1) : r === 0 ? -1 : r === band.count - 1 ? 1 : 0;
         for (const lot of lots) {
           const cx = x + lot.x;
-          cells.push({ cx, cz: rz, cw: lot.w, cd: depth, front, seg: segId, dist: Math.hypot(cx + lot.w / 2 - anchor.x, rz + depth / 2 - anchor.z) });
+          cells.push({ cx, cz: rz, cw: lot.w, cd: depth, front, seg: segId });
           segs[segId].count += 1;
         }
         rz += depth;
@@ -786,11 +824,13 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
     }
   });
 
+  scoreLots(cells, files.length, ctx);
+
   // Squares: whole blocks left free of buildings, wherever the spare lots
-  // allow (never the most central block), planted as small parks.
+  // allow (never the block at the heart of the skyline), planted as small parks.
   let spare = cells.length - files.length;
   if (segs.length > 3) {
-    const nearest = cells.reduce((best, c) => (c.dist < best.dist ? c : best), cells[0]).seg;
+    const nearest = cells.reduce((best, c) => (c.score > best.score ? c : best), cells[0]).seg;
     const order = segs.map((_, i) => i).filter((i) => i !== nearest);
     for (let i = order.length - 1; i > 0; i--) {
       const j = Math.floor(rand() * (i + 1));
@@ -812,7 +852,7 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
     }
   }
 
-  cells.sort((a, b) => a.dist - b.dist);
+  cells.sort((a, b) => b.score - a.score);
   const ordered = [...files].sort((a, b) => (b.size || 0) - (a.size || 0));
 
   ordered.forEach((file, i) => {
@@ -850,6 +890,44 @@ function layoutGrid(files, grid, x, y, anchor, ctx) {
   for (let i = ordered.length; i < cells.length; i++) {
     const c = cells[i];
     ctx.pockets.push({ x: c.cx + 0.3, y: c.cz + 0.3, width: c.cw - 0.6, depth: c.cd - 0.6, level: 0 });
+  }
+}
+
+/**
+ * Scores every lot of a grid: higher means a taller building. The city-wide
+ * pull is stretched to the grid's own range (its files are fixed, only their
+ * order matters), then mixed with local clusters and a good share of chance.
+ */
+function scoreLots(cells, fileCount, ctx) {
+  const rand = ctx.skyRand;
+  if (!cells.length) return;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const c of cells) {
+    c.mx = c.cx + c.cw / 2;
+    c.mz = c.cz + c.cd / 2;
+    c.pull = cityPull(ctx.hotspots, c.mx, c.mz);
+    minX = Math.min(minX, c.mx); maxX = Math.max(maxX, c.mx);
+    minZ = Math.min(minZ, c.mz); maxZ = Math.max(maxZ, c.mz);
+  }
+  const lo = Math.min(...cells.map((c) => c.pull));
+  const hi = Math.max(...cells.map((c) => c.pull));
+  const span = hi - lo;
+
+  // Local clusters: random lots that a knot of taller buildings gathers round.
+  const extent = Math.max(maxX - minX, maxZ - minZ, 1);
+  const clusters = [];
+  const n = 1 + (fileCount > 20 ? 1 : 0) + (fileCount > 70 && rand() < 0.7 ? 1 : 0);
+  for (let i = 0; i < n; i++) {
+    const c = cells[Math.floor(rand() * cells.length)];
+    clusters.push({ x: c.mx, z: c.mz, r: extent * (0.14 + rand() * 0.16), w: i === 0 ? 1 : 0.6 + rand() * 0.35 });
+  }
+
+  // A small grid has no room for a gradient; there chance matters more.
+  const cityShare = span > 0.05 ? 0.45 * Math.min(1, span / 0.3) : 0;
+  for (const c of cells) {
+    const city = span > 0 ? (c.pull - lo) / span : 0;
+    const local = cityPull(clusters, c.mx, c.mz);
+    c.score = cityShare * city + 0.6 * local + 0.55 * rand();
   }
 }
 
