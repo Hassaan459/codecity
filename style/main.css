@@ -866,11 +866,13 @@ body.is-exploring .legend {
   -webkit-backdrop-filter: blur(16px);
 }
 
-.view-tools .icon-btn {
+.view-tools .icon-btn,
+.socials .icon-btn {
   position: relative;
 }
 
-.view-tools .icon-btn::after {
+.view-tools .icon-btn::after,
+.socials .icon-btn::after {
   content: attr(data-tip);
   position: absolute;
   bottom: calc(100% + 10px);
@@ -889,9 +891,47 @@ body.is-exploring .legend {
 }
 
 .view-tools .icon-btn:hover::after,
-.view-tools .icon-btn:focus-visible::after {
+.view-tools .icon-btn:focus-visible::after,
+.socials .icon-btn:hover::after,
+.socials .icon-btn:focus-visible::after {
   opacity: 1;
   transform: none;
+}
+
+/* Maker's links: bottom right on the landing page; while exploring they
+   slide left to sit beside the view tools (4 buttons: 168px wide). */
+.socials {
+  position: fixed;
+  right: var(--gutter);
+  bottom: calc(var(--gutter) + env(safe-area-inset-bottom));
+  z-index: 20;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--glass);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition: right 0.6s var(--ease-out);
+}
+
+.socials .icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+body.is-exploring .socials {
+  right: calc(var(--gutter) + 176px);
+}
+
+/* Narrower windows: on the landing page the hero can reach the right
+   edge, so the links move to the top right corner instead. */
+@media (max-width: 1000px) {
+  body.is-landing .socials {
+    top: calc(var(--gutter) + env(safe-area-inset-top));
+    bottom: auto;
+  }
 }
 
 /* Hint */
@@ -1146,7 +1186,13 @@ body.is-landing .loader {
     display: none;
   }
 
-  .view-tools .icon-btn::after {
+  body.is-exploring .socials {
+    right: var(--gutter);
+    bottom: calc(var(--gutter) + 54px + env(safe-area-inset-bottom));
+  }
+
+  .view-tools .icon-btn::after,
+  .socials .icon-btn::after {
     display: none;
   }
 
