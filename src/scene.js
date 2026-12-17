@@ -18,6 +18,7 @@ import { planOutskirts } from './outskirts.js';
 import { buildRoadGraph } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
 import { loadCars, loadHouses, loadTrees } from './assets.js';
+import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections } from './realism.js';
 import {
   createVehicleModels,
   createCloudGeometry,
@@ -83,7 +84,7 @@ const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
 const WATER_LEVEL = 0.3; // well above the ground plane that runs under the river
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
 const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d', '#2f3a33', '#5b3030'];
-const LAWN_COLOR = new THREE.Color('#33603a');
+const LAWN_COLOR = new THREE.Color('#9fb592'); // tints the grass photo texture
 const WINDOW_LIT = ['#ffcf8a', '#ffd9a0', '#ffc070', '#fff0d0'].map((c) => new THREE.Color(c).multiplyScalar(1.05));
 const WINDOW_DARK = new THREE.Color('#1a2332');
 const PEOPLE_COLORS = ['#2b2f3a', '#7a2630', '#2c4e7a', '#d9d4c7', '#3f6b4a', '#8a6a3c', '#5b3d6e', '#b8462e', '#1e1e22', '#6a7280'];
@@ -238,10 +239,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   cityGlow.position.set(-1, 0.25, 1);
   scene.add(cityGlow, cityGlow.target);
 
+  // --- Realism: photo textures and a night-sky reflection map -------------------
+  const groundTextures = loadGroundTextures(renderer);
+  const nightEnv = createNightEnvironment(renderer);
+
   // --- Ground -------------------------------------------------------------------
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshStandardMaterial({ color: GROUND_COLOR, roughness: 0.95, metalness: 0 })
+    texturize(new THREE.MeshStandardMaterial({ color: '#a3b59c', roughness: 0.95, metalness: 0 }), groundTextures.grass, { scale: 26, bump: 0.6, key: 'grass' })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
@@ -250,8 +255,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Shared materials -----------------------------------------------------------
   const uniforms = { uTime: { value: 100 }, uWindow: { value: 1.2 } };
   const { material: buildingMaterial, depthMaterial: buildingDepthMaterial } = createBuildingMaterials(uniforms);
+  // Towers reflect the night sky (strongest on their glass, which is smoother).
+  buildingMaterial.envMap = nightEnv;
+  buildingMaterial.envMapIntensity = 0.7;
   const blockMaterial = new THREE.MeshStandardMaterial({ color: BLOCK_COLOR, roughness: 0.9 });
-  const parkMaterial = new THREE.MeshStandardMaterial({ color: PARK_COLOR, roughness: 1 });
+  const parkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#9db098', roughness: 1 }), groundTextures.grass, { scale: 20, bump: 0.6, key: 'park' });
   const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#3a2c22', roughness: 1 });
   const crownMaterial = new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true });
   const markingMaterial = new THREE.MeshBasicMaterial({
@@ -421,14 +429,20 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -3,
   });
-  const carGlassMaterial = new THREE.MeshStandardMaterial({ color: '#1c2638', roughness: 0.12, metalness: 0.7 });
-  const asphaltMaterial = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.92 });
-  const roadMaterial = new THREE.MeshStandardMaterial({ color: ASPHALT_COLOR, roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const sidewalkMaterial = new THREE.MeshStandardMaterial({ color: '#59606e', roughness: 0.9 });
+  const carGlassMaterial = new THREE.MeshStandardMaterial({ color: '#1c2638', roughness: 0.12, metalness: 0.7, envMap: nightEnv });
+  // Wet night asphalt: photo texture, damp sheen, mirror-like puddles.
+  const wetRoad = { scale: 5, wet: 1, envMap: nightEnv, key: 'road' };
+  const asphaltMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#8b91a0', roughness: 0.9 }), groundTextures.asphalt, wetRoad);
+  const roadMaterial = texturize(
+    new THREE.MeshStandardMaterial({ color: '#8b91a0', roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
+    groundTextures.asphalt,
+    wetRoad
+  );
+  const sidewalkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#8d929c', roughness: 0.9 }), groundTextures.pavement, { scale: 3, wet: 0.45, envMap: nightEnv, key: 'pavement' });
   const zebraMaterial = new THREE.MeshBasicMaterial({ color: '#b9b6ad', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const signalLampMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
   const clothMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85 });
-  const lawnMaterial = new THREE.MeshStandardMaterial({ roughness: 1 });
+  const lawnMaterial = texturize(new THREE.MeshStandardMaterial({ roughness: 1 }), groundTextures.grass, { scale: 14, bump: 0.6, key: 'lawn' });
   const brickMaterial = new THREE.MeshStandardMaterial({ color: '#6d4a40', roughness: 0.9 });
   const porchMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd79a').multiplyScalar(1.5) });
   const trimMaterial = new THREE.MeshStandardMaterial({ color: '#d8d4c8', roughness: 0.7 });
@@ -443,7 +457,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const assets = { cars: null, carMaterial: null, houses: null, trees: null };
   const assetsReady = Promise.all([
     loadCars('assets/cars')
-      .then((r) => r && Object.assign(assets, { cars: r.models, carMaterial: r.material }))
+      .then((r) => {
+        if (!r) return;
+        // Glossy paint that reflects the night sky.
+        r.material.envMap = nightEnv;
+        r.material.roughness = Math.min(r.material.roughness, 0.35);
+        Object.assign(assets, { cars: r.models, carMaterial: r.material });
+      })
       .catch(() => {}),
     loadHouses('assets/houses')
       .then((r) => r && Object.assign(assets, { houses: r.houses, houseMaterial: createHouseMaterial(r.material) }))
@@ -461,7 +481,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const binMaterial = new THREE.MeshStandardMaterial({ color: '#2d4a3c', roughness: 0.6, metalness: 0.3 });
   const hydrantMaterial = new THREE.MeshStandardMaterial({ color: '#c23a2b', roughness: 0.5, metalness: 0.2 });
   const parapetMaterial = new THREE.MeshStandardMaterial({ roughness: 0.75 });
-  const pathMaterial = new THREE.MeshStandardMaterial({ color: '#6c6a63', roughness: 0.95 });
+  const pathMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#8f8c84', roughness: 0.95 }), groundTextures.pavement, { scale: 2.5, wet: 0.3, envMap: nightEnv, key: 'path' });
   // Islands get the water's own depth offset, so the water (pulled towards
   // the camera to beat the ground under it) can't swallow them at low angles.
   const islandOffset = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 };
@@ -581,6 +601,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked);
     fillGaps(core, cityBlocks, parks, roads.edges, outskirts.houses, trees, rand);
     buildRiver(outskirts, lampPoints, rand, trees);
+    const lampGlints = createLightReflections(lampPoints);
+    if (lampGlints) cityGroup.add(lampGlints);
     const boats = buildBoats(outskirts, rand, lateGroup);
     buildHouses(outskirts.houses, trees, outskirts.trees, rand, parked);
     trees.flush();
