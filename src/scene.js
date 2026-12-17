@@ -35,7 +35,7 @@ import { LANGUAGES, mulberry32, hashString, prefersReducedMotion } from './utils
 const SKY_TOP = '#081331';
 const SKY_MID = '#18295a';
 const HORIZON = '#3a4d7c'; // also the fog colour, so the ground melts into the sky
-const GROUND_COLOR = '#1f3626'; // grass and earth beyond the paved city
+const GROUND_COLOR = '#294832'; // grass and earth beyond the paved city
 const ASPHALT_COLOR = '#3b414d';
 const BLOCK_COLOR = '#323c51';
 const PARK_COLOR = '#24452f';
@@ -71,13 +71,13 @@ const WATER_LEVEL = 0.1;
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
 const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d', '#2f3a33', '#5b3030'];
 const LAWN_COLORS = ['#2f5a34', '#356338', '#2b5030', '#3a6a3a', '#2e5a3c'];
-const WINDOW_LIT = ['#ffcf8a', '#ffd9a0', '#ffc070', '#fff0d0'].map((c) => new THREE.Color(c).multiplyScalar(1.5));
+const WINDOW_LIT = ['#ffcf8a', '#ffd9a0', '#ffc070', '#fff0d0'].map((c) => new THREE.Color(c).multiplyScalar(1.05));
 const WINDOW_DARK = new THREE.Color('#1a2332');
 const PEOPLE_COLORS = ['#2b2f3a', '#7a2630', '#2c4e7a', '#d9d4c7', '#3f6b4a', '#8a6a3c', '#5b3d6e', '#b8462e', '#1e1e22', '#6a7280'];
 const SKIN_COLORS = ['#f1c9a5', '#d9a27a', '#b07a52', '#7c5034', '#5a3a26'];
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const AWNING_COLORS = ['#8c2a2a', '#2a5c3a', '#24406e', '#7a4a1e', '#5a2a52', '#1f5f63', '#9a7a2a'];
-const SIGN_COLORS = ['#ff4fa3', '#4fe6ff', '#ffb347', '#9dff5a', '#ff5a4f', '#c58bff', '#ffffff'].map((c) => new THREE.Color(c).multiplyScalar(2.2));
+const SIGN_COLORS = ['#ff4fa3', '#4fe6ff', '#ffb347', '#9dff5a', '#ff5a4f', '#c58bff', '#ffffff'].map((c) => new THREE.Color(c).multiplyScalar(1.5));
 
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -98,7 +98,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.2;
+  renderer.toneMappingExposure = 1.45;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = 'city-canvas';
@@ -120,7 +120,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(pixelRatio);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.38, 0.35, 0.8);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.35, 0.92);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -202,7 +202,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(sky);
 
   // --- Lights -------------------------------------------------------------------
-  scene.add(new THREE.HemisphereLight('#a9bdf0', '#2e2418', 0.95));
+  scene.add(new THREE.HemisphereLight('#b4c6f2', '#3a3020', 1.3));
 
   const moon = new THREE.DirectionalLight('#cddaff', 1.2);
   moon.castShadow = true;
@@ -387,7 +387,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const clothMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85 });
   const lawnMaterial = new THREE.MeshStandardMaterial({ roughness: 1 });
   const brickMaterial = new THREE.MeshStandardMaterial({ color: '#6d4a40', roughness: 0.9 });
-  const porchMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd79a').multiplyScalar(3) });
+  const porchMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd79a').multiplyScalar(1.5) });
   const trimMaterial = new THREE.MeshStandardMaterial({ color: '#d8d4c8', roughness: 0.7 });
   const garageDoorMaterial = new THREE.MeshStandardMaterial({ color: '#b9b3a5', roughness: 0.6 });
   const concreteMaterial = new THREE.MeshStandardMaterial({ color: '#7d7f84', roughness: 0.95 });
@@ -402,11 +402,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const woodMaterial = new THREE.MeshStandardMaterial({ color: '#6b4a32', roughness: 0.85 });
   const antennaMaterial = new THREE.MeshStandardMaterial({ color: '#59606e', roughness: 0.5, metalness: 0.6 });
   const beaconMaterial = new THREE.MeshBasicMaterial({ color: '#ff2a2a' });
-  const beaconOn = new THREE.Color('#ff2a2a').multiplyScalar(4);
-  const beaconOff = new THREE.Color('#ff2a2a').multiplyScalar(0.25);
+  const beaconOn = new THREE.Color('#ff2a2a').multiplyScalar(1.3);
+  const beaconOff = new THREE.Color('#ff2a2a').multiplyScalar(0.55);
   const carMaterial = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.5 });
-  const headlightMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#fff2d6').multiplyScalar(3.2) });
-  const taillightMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff2a1a').multiplyScalar(2.6) });
+  const headlightMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#fff2d6').multiplyScalar(1.8) });
+  const taillightMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff2a1a').multiplyScalar(1.5) });
 
   // Unit box with its base at y = 0: instances only need scale + translate.
   const unitBox = () => new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -505,7 +505,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const trees = createTreeBatch();
     const parked = createParkedCars();
-    addSlabs([{ x: core.minX, z: core.minZ, w: core.maxX - core.minX, d: core.maxZ - core.minZ, y0: 0, y1: 0.03 }], asphaltMaterial);
     buildPlots(cityBlocks);
     buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(pockets, rand, trees);
@@ -760,7 +759,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addInstanced(unitBox(), woodMaterial, benches, { castShadow: true, parent: lateParent });
     addInstanced(new THREE.CylinderGeometry(0.05, 0.07, 1.3, 6).translate(0, 0.65, 0), poleMaterial, bollards, { parent: lateParent });
     addInstanced(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 1.38, 0), lampMaterial, bollards, { parent: lateParent });
-    addInstanced(new THREE.PlaneGeometry(4.5, 4.5).rotateX(-Math.PI / 2).translate(0, 0.05, 0), poolMaterial, bollards, { parent: lateParent });
+    addInstanced(new THREE.PlaneGeometry(4.5, 4.5).rotateX(-Math.PI / 2).translate(0, 0.2, 0), poolMaterial, bollards, { parent: lateParent });
 
     // Plaza: paving, a ring of trees and a lit fountain in the middle.
     const basins = [];
@@ -808,7 +807,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         for (const rowStart of [c, c + BAY_DEPTH + AISLE]) {
           for (let i = 0; i <= bays; i++) {
             const [x, z] = toWorld(start + i * BAY, rowStart + BAY_DEPTH / 2);
-            stripes.push(alongX ? boxMatrix(x, PARK_HEIGHT + 0.01, z, 0.14, 1, BAY_DEPTH * 0.9) : boxMatrix(x, PARK_HEIGHT + 0.01, z, BAY_DEPTH * 0.9, 1, 0.14));
+            stripes.push(alongX ? boxMatrix(x, PARK_HEIGHT + 0.06, z, 0.14, 1, BAY_DEPTH * 0.9) : boxMatrix(x, PARK_HEIGHT + 0.06, z, BAY_DEPTH * 0.9, 1, 0.14));
             if (i === bays || rand() > 0.68) continue;
             const [px, pz] = toWorld(start + (i + 0.5) * BAY, rowStart + BAY_DEPTH / 2);
             const heading = (alongX ? Math.PI / 2 : 0) + (rand() < 0.5 ? Math.PI : 0) + (rand() - 0.5) * 0.08;
@@ -1383,8 +1382,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       if (e.elev) continue;
       const mx = (e.x1 + e.x2) / 2;
       const mz = (e.z1 + e.z2) / 2;
-      if (inCore(mx, mz)) continue;
-      quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.04);
+      quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.1);
       if (e.kind === 'local' || e.kind === 'collector') {
         const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
         const cb = nodes[e.b].edges.length > 1 ? clearAt(e, e.b) + 0.8 : 0;
@@ -1392,15 +1390,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           for (const side of [-1, 1]) {
             const ox = -e.dz * side * (e.width / 2 + 0.75);
             const oz = e.dx * side * (e.width / 2 + 0.75);
-            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.15);
+            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.2);
           }
         }
       }
     }
     nodes.forEach((n) => {
-      if (!inCore(n.x, n.z) && n.edges.length > 1) disc(surface, n.x, n.z, n.width / 2, 0.041);
+      if (n.edges.length > 1) disc(surface, n.x, n.z, n.width / 2, 0.1);
     });
-    for (const c of culs) disc(surface, c.x + c.ux * 1.5, c.z + c.uz * 1.5, 7, 0.042, 24);
+    for (const c of culs) disc(surface, c.x + c.ux * 1.5, c.z + c.uz * 1.5, 7, 0.1, 24);
     const toMesh = (list, material) => {
       if (!list.length) return;
       const g = new THREE.BufferGeometry();
@@ -1428,7 +1426,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const h = headingOf(e.dx, e.dz);
       for (let i = 0; i < count; i++) {
         const t = start + i * stepLen + DASH_LENGTH / 2;
-        const y = (e.elev || 0.05) + 0.02;
+        const y = e.elev ? e.elev + 0.02 : 0.16;
         dashes.push(placeMatrix(e.x1 + e.dx * t, y, e.z1 + e.dz * t, DASH_LENGTH, 1, DASH_WIDTH, h));
       }
     }
@@ -1452,7 +1450,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const stripes = Math.max(3, Math.floor((e.width - 2.4) / 0.95));
         for (let k = 0; k < stripes; k++) {
           const across = (k - (stripes - 1) / 2) * 0.95;
-          zebras.push(placeMatrix(n.x - ux * (cl - 1.2) + rx * across, 0.06, n.z - uz * (cl - 1.2) + rz * across, 2.1, 1, 0.48, headingOf(ux, uz)));
+          zebras.push(placeMatrix(n.x - ux * (cl - 1.2) + rx * across, 0.16, n.z - uz * (cl - 1.2) + rz * across, 2.1, 1, 0.48, headingOf(ux, uz)));
         }
         const off = Math.min(2, Math.max(0.95, e.width * 0.15));
         const kerb = e.width / 2 - 0.45;
@@ -1510,16 +1508,23 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     addInstanced(lampModel.pole, poleMaterial, lamps, { castShadow: true });
     addInstanced(lampModel.head, lampMaterial, lamps);
-    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.06, 0), poolMaterial, lamps);
+    // The glow lies well above everything flat it falls on (it is additive
+    // and writes no depth, so the gap can't be seen); a centimetre-thin gap
+    // made it flicker against the road from a distance.
+    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.0, 0), poolMaterial, lamps.map((m) => {
+      const g = m.clone();
+      g.elements[13] = Math.max(g.elements[13], 0) + (g.elements[13] > 0.1 ? 0.2 : 0.35);
+      return g;
+    }));
     return { lampPoints };
   }
 
   // Traffic-light lamp state, refreshed a few times a second.
   const signalState = { lamps: [], last: -1 };
   const SIGNAL_ON = {
-    red: new THREE.Color('#ff2b1c').multiplyScalar(5),
-    amber: new THREE.Color('#ffb020').multiplyScalar(5),
-    green: new THREE.Color('#2bff7a').multiplyScalar(4),
+    red: new THREE.Color('#ff2b1c').multiplyScalar(2.4),
+    amber: new THREE.Color('#ffb020').multiplyScalar(2.4),
+    green: new THREE.Color('#2bff7a').multiplyScalar(2),
   };
   const SIGNAL_OFF = [new THREE.Color('#3a0f0c'), new THREE.Color('#3a2a0c'), new THREE.Color('#0c3a1d')];
   function updateSignals(now) {
@@ -2279,7 +2284,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         city.people?.update(delta);
         city.boats?.update(delta, now);
       }
-      if (city.beacons) beaconMaterial.color.copy(now % 1.6 < 0.22 ? beaconOn : beaconOff);
+      // A slow, soft glow rather than a flash: hundreds of beacons blinking
+      // together made the whole skyline strobe.
+      if (city.beacons) beaconMaterial.color.lerpColors(beaconOff, beaconOn, 0.5 + 0.5 * Math.sin(now * 1.2));
       if (city.sky) city.sky.update(now, reducedMotion ? 0 : delta);
     }
 

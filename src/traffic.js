@@ -16,6 +16,9 @@ const SIGNAL_CYCLE = 22; // seconds: green, amber and red for both directions
  * Puts traffic lights at busy city junctions: sets each such node's
  * `signal` to an index into the returned list (others get -1).
  */
+// Height of the road surface that cars drive on (see buildStreets).
+const ROAD_Y = 0.1;
+
 export function planSignals(graph, rand) {
   const { nodes, edges } = graph;
   const signals = [];
@@ -109,7 +112,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
       turn: null,
       x: 0,
       z: 0,
-      y: 0,
+      y: ROAD_Y,
       heading: 0,
     });
   }
@@ -125,7 +128,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
       const tx = 2 * a * (c[0] - p0[0]) + 2 * u * (p1[0] - c[0]);
       const tz = 2 * a * (c[1] - p0[1]) + 2 * u * (p1[1] - c[1]);
       if (tx * tx + tz * tz > 1e-8) car.heading = Math.atan2(-tz, tx);
-      car.y = 0;
+      car.y = ROAD_Y;
       return;
     }
     const e = edges[car.edge];
@@ -137,7 +140,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     car.z = bz + uz * car.s + ux * off;
     car.heading = Math.atan2(-uz, ux);
     // Bridges: climb onto the deck from either end.
-    car.y = e.elev ? e.elev * Math.min(1, Math.min(car.s, e.len - car.s) / 6) : 0;
+    car.y = e.elev ? Math.max(ROAD_Y, e.elev * Math.min(1, Math.min(car.s, e.len - car.s) / 6)) : ROAD_Y;
   }
 
   /** Picks the way on at the node ahead and builds the curve round the corner. */
