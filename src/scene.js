@@ -1078,17 +1078,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         put(P.gable, gx, 1.73, front - 1.7, 3.4, 0.75, 3.7);
         P.gableC.push(roofColor);
         put(P.garageDoor, gx, 0.05, front + 0.02, 2.3, 1.35, 0.06);
-        put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.07, h.setback + 1.6);
+        put(P.drive, gx, 0, front + h.setback / 2 + 0.7, 2.6, 0.14, h.setback + 1.6);
         if (h.car) {
           const [x, z] = at(gx, front + h.setback * 0.55);
-          parked.add(x, 0.07, z, h.heading - Math.PI / 2 + (rand() < 0.5 ? Math.PI : 0), rand);
+          parked.add(x, 0.14, z, h.heading - Math.PI / 2 + (rand() < 0.5 ? Math.PI : 0), rand);
         }
       }
       // Front door, step and porch light; path to the pavement.
       const doorX = bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
       put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
-      put(P.drive, doorX, 0, front + 0.45, 1.1, 0.12, 0.8);
-      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.06, h.setback + 0.4);
+      put(P.drive, doorX, 0, front + 0.45, 1.1, 0.2, 0.8);
+      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.12, h.setback + 0.4);
       if (h.lit > 0.25) put(P.porch, doorX + 0.5, 1.15, front + 0.06, 0.12, 0.16, 0.08);
 
       // Windows on every face, storey by storey, some warmly lit.
@@ -1126,8 +1126,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       if (h.pool && backDepth > 4.5) {
         const pz = -front - 1 - Math.min(backDepth - 2, 3.2) / 2 - 0.3;
-        put(P.deck, bodyX, 0, pz, 4.4, 0.08, 3.1);
-        put(P.pool, bodyX, 0.02, pz, 3.4, 0.08, 2.1);
+        put(P.deck, bodyX, 0, pz, 4.4, 0.14, 3.1);
+        put(P.pool, bodyX, 0.05, pz, 3.4, 0.14, 2.1);
       }
     }
 
@@ -1392,7 +1392,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           for (const side of [-1, 1]) {
             const ox = -e.dz * side * (e.width / 2 + 0.75);
             const oz = e.dx * side * (e.width / 2 + 0.75);
-            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.08);
+            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.15);
           }
         }
       }
@@ -2476,11 +2476,7 @@ function createBuildingMaterials(uniforms) {
           float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
           // Whole floors tend to be lit or dark together, like offices.
           float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
-          // About a third of the windows switch on and off now and then, each
-          // on its own slow clock, so the city looks lived in.
-          float epoch = floor((uTime + r * 400.0) / (25.0 + r * 70.0));
-          float r2 = cityHash(id + vec2(seed * 1.37 + face + epoch * 0.731, seed * 0.71 - epoch * 0.317));
-          float lit = step(0.66 - floorLit * 0.2, mix(r, r2, step(0.68, fract(r * 13.7))));
+          float lit = step(0.66 - floorLit * 0.2, r);
           vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
           vec3 cool = vec3(0.6, 0.78, 1.0);
           vec3 tint = mix(warm, cool, step(0.86, cityHash(id + 3.7 + seed)));
@@ -2515,7 +2511,7 @@ function createBuildingMaterials(uniforms) {
         }`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v6';
+  material.customProgramCacheKey = () => 'codecity-building-v7';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {
