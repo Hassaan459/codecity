@@ -15,7 +15,6 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
-import { createWarp } from './warp.js';
 import { LANGUAGES, mulberry32, hashString, prefersReducedMotion } from './utils.js';
 
 // --- Look ----------------------------------------------------------------------
@@ -409,7 +408,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const selectEdges = new THREE.LineSegments(edgesGeometry, new THREE.LineBasicMaterial({ color: SELECT_EDGE_COLOR }));
   hoverEdges.visible = false;
   selectEdges.visible = false;
-  hoverEdges.matrixAutoUpdate = false; // placed by placeMatrix (sheared by the warp)
+  hoverEdges.matrixAutoUpdate = false; // placed directly by placeMatrix
   selectEdges.matrixAutoUpdate = false;
   scene.add(hoverEdges, selectEdges);
 
@@ -418,12 +417,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(cityGroup);
 
   let city = null;
-  // Plan-to-world warp for the current city (see warp.js); identity until set.
-  let warp = {
-    sample: (x, z) => ({ x, z, xx: 1, xz: 0, zx: 0, zz: 1 }),
-    point: (x, z) => [x, z],
-    reach: 0,
-  };
   let interactive = false;
   let growStart = -100;
   let hovered = null;
@@ -474,16 +467,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const { buildings, districts, blocks, parks, pockets = [], streets, bounds, anchor } = layout;
     const rand = mulberry32(hashString(seed));
-    warp = createWarp(seed, bounds);
-    // Plan-space points (layout coordinates) and their warped world positions.
-    const planCenter = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
-    const planDowntown = new THREE.Vector3(anchor.x, 0, anchor.z);
-    const toWorld = (v) => {
-      const [x, z] = warp.point(v.x, v.z);
-      return new THREE.Vector3(x, v.y, z);
-    };
-    const center = toWorld(planCenter);
-    const downtown = toWorld(planDowntown);
+    const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
+    const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
     const spanX = bounds.maxX - bounds.minX + DISTRICT_GAP * 2;
     const spanZ = bounds.maxZ - bounds.minZ + DISTRICT_GAP * 2;
     const radius = Math.hypot(spanX, spanZ) / 2;
@@ -502,13 +487,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const outskirts = planOutskirts(bounds, anchor, seed);
     const trees = createTreeBatch();
     buildPlots(districts, blocks);
-    buildLots(parks, planDowntown, radius, rand, trees, lateGroup);
+    buildLots(parks, downtown, radius, rand, trees, lateGroup);
     buildCourtyards(pockets, rand, trees);
     const { lanes, lampPoints } = buildStreets([...streets, ...outskirts.streets]);
     buildRiver(outskirts, lampPoints, rand, trees);
     buildHouses(outskirts.houses, trees, outskirts.trees, rand);
     trees.flush();
-    const towers = buildBuildings(buildings, planDowntown, radius, rand, lateGroup);
+    const towers = buildBuildings(buildings, downtown, radius, rand, lateGroup);
 
     const beacons = buildRooftops(buildings, rand, lateGroup);
     const traffic = buildTraffic(lanes, rand, lateGroup);
@@ -551,24 +536,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
   /**
-   * Places a unit shape given in plan space: centre (x, z) at height y,
-   * scaled (w, h, d), turned `heading` about the vertical. The result goes
-   * through the warp: moved to the warped point and stretched by the local
-   * Jacobian, so it lines up with the bent streets around it.
+   * Places a unit shape: centre (x, z) at height y, scaled (w, h, d), turned
+   * `heading` about the vertical.
    */
   function placeMatrix(x, y, z, w, h, d, heading = 0, out = new THREE.Matrix4()) {
-    const s = warp.sample(x, z);
     const c = Math.cos(heading);
     const n = Math.sin(heading);
-    // Local x and z axes after the turn, then through the Jacobian.
-    const ax = c * w;
-    const az = -n * w;
-    const bx = n * d;
-    const bz = c * d;
     out.set(
-      s.xx * ax + s.xz * az, 0, s.xx * bx + s.xz * bz, s.x,
+      c * w, 0, n * d, x,
       0, h, 0, y,
-      s.zx * ax + s.zz * az, 0, s.zx * bx + s.zz * bz, s.z,
+      -n * w, 0, c * d, z,
       0, 0, 0, 1
     );
     return out;
@@ -576,45 +553,28 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const boxMatrix = (x, y, z, w, h, d) => placeMatrix(x, y, z, w, h, d);
 
   /**
-   * Plan-space boxes {x, z, w, d, y0, y1} (x, z the min corner) built as one
-   * mesh whose vertices go through the warp. Tops and sides are subdivided,
-   * so long plots curve with the streets instead of staying rigid.
+   * Boxes {x, z, w, d, y0, y1} (x, z the min corner) merged into one mesh:
+   * thousands of plots, paths and decks cost a single draw call.
    */
-  function addSlabs(rects, material, { cell = 8, castShadow = false, receiveShadow = true, parent = cityGroup } = {}) {
+  function addSlabs(rects, material, { castShadow = false, receiveShadow = true, parent = cityGroup } = {}) {
     rects = rects.filter((r) => r.w > 0.01 && r.d > 0.01);
     if (!rects.length) return null;
-    const area = rects.reduce((s, r) => s + r.w * r.d, 0);
-    const step = Math.max(cell, Math.sqrt(area / 12000)); // caps the triangle count on huge cities
     const pos = [];
-    const v = (x, y, z) => {
-      const s = warp.sample(x, z);
-      return [s.x, y, s.z];
-    };
     const quad = (a, b, c, d) => pos.push(...a, ...b, ...c, ...a, ...c, ...d);
-
     for (const r of rects) {
-      const nx = Math.max(1, Math.ceil(r.w / step));
-      const nz = Math.max(1, Math.ceil(r.d / step));
-      const xs = Array.from({ length: nx + 1 }, (_, i) => r.x + (r.w * i) / nx);
-      const zs = Array.from({ length: nz + 1 }, (_, i) => r.z + (r.d * i) / nz);
-      // Top, wound to face up.
-      for (let i = 0; i < nx; i++) {
-        for (let k = 0; k < nz; k++) {
-          quad(v(xs[i], r.y1, zs[k]), v(xs[i], r.y1, zs[k + 1]), v(xs[i + 1], r.y1, zs[k + 1]), v(xs[i + 1], r.y1, zs[k]));
-        }
-      }
-      // Sides: walk the perimeter so every face points outwards.
-      const ring = [];
-      for (let i = 0; i < nx; i++) ring.push([xs[i], r.z]);
-      for (let k = 0; k < nz; k++) ring.push([r.x + r.w, zs[k]]);
-      for (let i = nx; i > 0; i--) ring.push([xs[i], r.z + r.d]);
-      for (let k = nz; k > 0; k--) ring.push([r.x, zs[k]]);
+      const x0 = r.x;
+      const x1 = r.x + r.w;
+      const z0 = r.z;
+      const z1 = r.z + r.d;
+      // Top, wound to face up; then the sides, walking the perimeter so
+      // every face points outwards.
+      quad([x0, r.y1, z0], [x0, r.y1, z1], [x1, r.y1, z1], [x1, r.y1, z0]);
+      const ring = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
       ring.forEach((a, i) => {
-        const b = ring[(i + 1) % ring.length];
-        quad(v(a[0], r.y0, a[1]), v(a[0], r.y1, a[1]), v(b[0], r.y1, b[1]), v(b[0], r.y0, b[1]));
+        const b = ring[(i + 1) % 4];
+        quad([a[0], r.y0, a[1]], [a[0], r.y1, a[1]], [b[0], r.y1, b[1]], [b[0], r.y0, b[1]]);
       });
     }
-
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geometry.computeVertexNormals();
@@ -626,8 +586,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
   /**
-   * A closed plan-space outline [[x, z], ...] raised into a low prism from
-   * y0 to y1 (islands, sandbanks), drawn through the warp.
+   * A closed outline [[x, z], ...] raised into a low prism from y0 to y1
+   * (islands, sandbanks).
    */
   function addPrism(outline, y0, y1, material) {
     let area = 0;
@@ -635,7 +595,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const [x2, z2] = outline[(i + 1) % outline.length];
       area += x1 * z2 - x2 * z1;
     });
-    const ring = (area < 0 ? [...outline].reverse() : outline).map(([x, z]) => warp.point(x, z));
+    const ring = area < 0 ? [...outline].reverse() : outline;
     const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
     const cz = ring.reduce((s, p) => s + p[1], 0) / ring.length;
     const pos = [];
@@ -869,8 +829,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const positions = [];
     const index = [];
     samples.forEach((smp, i) => {
-      const [x1, z1] = warp.point(...at(smp.near, smp.a));
-      const [x2, z2] = warp.point(...at(smp.far, smp.a));
+      const [x1, z1] = at(smp.near, smp.a);
+      const [x2, z2] = at(smp.far, smp.a);
       positions.push(x1, WATER_LEVEL, z1, x2, WATER_LEVEL, z2);
       if (i > 0) {
         const k = i * 2;
@@ -891,7 +851,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       samples.forEach((smp, i) => {
         const c = smp[key];
         for (const [off, y] of [[-0.6, 0], [-0.6, 0.55], [0.6, 0.55], [0.6, 0]]) {
-          const [x, z] = warp.point(...at(c + off, smp.a));
+          const [x, z] = at(c + off, smp.a);
           wall.push(x, y, z);
         }
         if (i > 0) {
@@ -965,11 +925,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       horizontal
         ? { x: bx - span / 2, z: bz + offset - w / 2, w: span, d: w, y0: y, y1: y + h }
         : { x: bx + offset - w / 2, z: bz - span / 2, w, d: span, y0: y, y1: y + h };
-    addSlabs([deckBox(0, bridge.width, bridge.deck - 0.6, 0.6)], bridgeMaterial, { cell: 4, castShadow: true });
-    addSlabs([deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)], stoneMaterial, {
-      cell: 4,
-      castShadow: true,
-    });
+    addSlabs([deckBox(0, bridge.width, bridge.deck - 0.6, 0.6)], bridgeMaterial, { castShadow: true });
+    addSlabs([deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)], stoneMaterial, { castShadow: true });
 
     // Piers under the deck, and two towers carrying the suspension cables.
     const pierCount = Math.max(2, Math.round(width / 16));
@@ -988,8 +945,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const off = side * (bridge.width / 2 + 0.4);
         const [x, z] = horizontal ? [c, bz + off] : [bx + off, c];
         towers.push(boxMatrix(x, 0, z, 0.9, towerHeight, 0.9));
-        const [tx, tz] = warp.point(x, z);
-        tops.push(new THREE.Vector3(tx, towerHeight, tz));
+        tops.push(new THREE.Vector3(x, towerHeight, z));
       }
       const [x, z] = at(c, alongCentre);
       towers.push(horizontal ? boxMatrix(x, towerHeight - 2.2, z, 0.8, 0.8, bridge.width + 1.6) : boxMatrix(x, towerHeight - 2.2, z, bridge.width + 1.6, 0.8, 0.8));
@@ -1016,7 +972,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             const straight = THREE.MathUtils.lerp(heights[s], heights[s + 1], t);
             const sag = (s === 1 ? 0.72 : 0.25) * (towerHeight - bridge.deck) * 4 * t * (1 - t);
             const y = Math.max(bridge.deck + 0.8, straight - sag);
-            const [x, z] = warp.point(...cableAt(c, side));
+            const [x, z] = cableAt(c, side);
             return new THREE.Vector3(x, y, z);
           };
           const a = curve(i);
@@ -1336,7 +1292,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const baseColors = new Float32Array(buildings.length * 3);
     const instBuilding = new Int32Array(tierCount);
     const buildingInst = new Int32Array(buildings.length * 2);
-    const centers = new Float32Array(buildings.length * 3); // warped x, z and a footprint radius
+    const centers = new Float32Array(buildings.length * 3); // centre x, z and a footprint radius
     const ledges = [];
     const ledgeColors = [];
     const ledgeOf = new Int32Array(buildings.length * 2); // [first rim, count] per building
@@ -1359,9 +1315,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const delay = (Math.hypot(cx - downtown.x, cz - downtown.z) / maxDist) * spread + rand() * 0.3;
       const seed = Math.floor(rand() * 97); // integer: rounded again in the shader
 
-      const [wx, wz] = warp.point(cx, cz);
-      centers[i * 3] = wx;
-      centers[i * 3 + 1] = wz;
+      centers[i * 3] = cx;
+      centers[i * 3 + 1] = cz;
       centers[i * 3 + 2] = Math.hypot(b.width, b.depth) * 0.62;
 
       tmpColor.copy(langColors[b.lang] || langColors.other);
@@ -1571,8 +1526,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       el.append(name, count);
 
       const obj = new CSS2DObject(el);
-      const [lx, lz] = warp.point(d.x + d.width / 2, d.y + d.depth / 2);
-      obj.position.set(lx, SLAB_HEIGHT + d.maxHeight + 2.5, lz);
+      obj.position.set(d.x + d.width / 2, SLAB_HEIGHT + d.maxHeight + 2.5, d.y + d.depth / 2);
       obj.center.set(0.5, 1);
       scene.add(obj);
       return { obj, el, priority, w: 0, h: 0 };
@@ -1740,7 +1694,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   function clampTarget() {
     if (!city) return;
     const { bounds } = city;
-    const margin = DISTRICT_GAP * 2 + warp.reach;
+    const margin = DISTRICT_GAP * 2;
     const t = controls.target;
     const cx = THREE.MathUtils.clamp(t.x, bounds.minX - margin, bounds.maxX + margin);
     const cy = THREE.MathUtils.clamp(t.y, 0, bounds.maxHeight + SLAB_HEIGHT);

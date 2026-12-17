@@ -506,9 +506,10 @@ function computeBuildingFootprint(fileSize) {
 }
 
 /**
- * An irregular grid: the block's proportions, each column's width, each row's
- * depth and where the alleys fall all vary (seeded), so neighbourhoods aren't
- * stamped from the same square pegboard.
+ * An irregular grid: the block's proportions, each row's depth and where the
+ * alleys fall all vary (seeded). Every row also divides its width into lots
+ * of its own, so lot lines don't run straight through the block like a
+ * pegboard; they stagger from row to row the way real frontages do.
  */
 function gridMetrics(files, rand) {
   const n = files.length;
@@ -518,14 +519,14 @@ function gridMetrics(files, rand) {
   const largest = files.reduce((max, f) => Math.max(max, f.size || 0), 0);
   const cell = computeBuildingFootprint(largest) + BUILDING_GAP;
 
-  const track = (count) => {
+  const track = (count, spread = 0.55, low = 0.78) => {
     const sizes = [];
     const starts = [];
     let pos = 0;
     let sinceAlley = 0;
     for (let i = 0; i < count; i++) {
       starts.push(pos);
-      sizes.push(cell * (0.78 + rand() * 0.55));
+      sizes.push(cell * (low + rand() * spread));
       pos += sizes[i];
       sinceAlley += 1;
       const alley = i < count - 1 && sinceAlley >= 2 && (sinceAlley >= 6 || rand() < 0.3);
@@ -538,7 +539,14 @@ function gridMetrics(files, rand) {
   };
   const x = track(cols);
   const z = track(rows);
-  return { cols, rows, colW: x.sizes, colX: x.starts, rowD: z.sizes, rowZ: z.starts, w: x.total, d: z.total };
+  // Each row's own lots, stretched to the block's width.
+  const rowLots = [];
+  for (let r = 0; r < rows; r++) {
+    const own = track(cols, 0.8, 0.6);
+    const f = x.total / own.total;
+    rowLots.push({ w: own.sizes.map((v) => v * f), x: own.starts.map((v) => v * f) });
+  }
+  return { cols, rows, rowLots, rowD: z.sizes, rowZ: z.starts, w: x.total, d: z.total };
 }
 
 /** Bottom-up: sizes each block to fit its loose-file grid plus child blocks. */
@@ -655,13 +663,13 @@ function placeBlock(block, x, y, anchor, ctx) {
 
 /** Fills a grid with buildings, tallest in the cells closest to downtown. */
 function layoutGrid(files, grid, x, y, anchor, ctx) {
-  const { cols, rows, colW, colX, rowD, rowZ } = grid;
+  const { cols, rows, rowLots, rowD, rowZ } = grid;
   const cells = [];
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
-      const cx = x + colX[col];
+      const cx = x + rowLots[row].x[col];
       const cz = y + rowZ[row];
-      const cw = colW[col];
+      const cw = rowLots[row].w[col];
       const cd = rowD[row];
       cells.push({ cx, cz, cw, cd, dist: Math.hypot(cx + cw / 2 - anchor.x, cz + cd / 2 - anchor.z) });
     }
