@@ -107,13 +107,20 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const reducedMotion = prefersReducedMotion();
 
   // --- Renderer ----------------------------------------------------------------
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  // No antialiasing on the canvas itself: the composer's target already
+  // renders with 4x MSAA, so a second multisampled buffer only costs time.
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  let pixelRatio = maxPixelRatio;
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.45;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  // Shadows come only from things that never move, so the shadow map is
+  // drawn when the city is built (and while it grows), not every frame.
+  renderer.shadowMap.autoUpdate = false;
+  let shadowFrames = 0;
   renderer.domElement.className = 'city-canvas';
   container.appendChild(renderer.domElement);
 
@@ -127,13 +134,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 5000);
   camera.position.set(160, 120, 160);
 
-  // Post-processing: render in HDR with 4x MSAA (so edges stay crisp), bloom
-  // the bright bits (windows, lamps, car lights), then tone map once.
-  const composerTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+  // Post-processing: render in HDR with MSAA (so edges stay crisp), bloom
+  // the bright bits (windows, lamps, car lights), then tone map once. 2x
+  // MSAA looks nearly as clean as 4x at a fraction of the cost.
+  const composerTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 });
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(pixelRatio);
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.35, 0.92);
+  // Glow is soft anyway: work it out at half resolution, a quarter the cost.
+  const bloomSetSize = bloom.setSize.bind(bloom);
+  bloom.setSize = (w, h) => bloomSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -219,6 +230,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   const moon = new THREE.DirectionalLight('#cddaff', 1.2);
   moon.castShadow = true;
+  moon.shadow.camera.layers.enable(1); // shadow-only stand-ins live on layer 1
   moon.shadow.mapSize.set(2048, 2048);
   scene.add(moon, moon.target);
 
@@ -599,6 +611,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     city.grid = buildCollisionGrid(buildings, towers.centers);
 
     fitShadowToCity(center, radius, bounds.maxHeight);
+    shadowFrames = 3;
     controls.maxDistance = Math.max(radius * 3.2, 120);
 
     growStart = animate && !reducedMotion ? clock.getElapsedTime() + 0.15 : -100;
@@ -804,13 +817,25 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             parts.map((p) => {
               const mesh = new THREE.InstancedMesh(p.geometry, p.material, n);
               if (p.tint) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
-              mesh.castShadow = !!p.shadow;
+              mesh.castShadow = false; // the shadow proxy below casts instead
               mesh.receiveShadow = !!p.receive;
               mesh.frustumCulled = false;
               mesh.count = 0;
               parent.add(mesh);
               return mesh;
             });
+          // Shadow proxy: every item, simple shape, seen only by the moon's
+          // shadow camera (layer 1). It never changes, so near/far swaps
+          // don't need the shadow map redrawn.
+          const caster = variant.far.find((p) => p.shadow) || variant.near.find((p) => p.shadow);
+          if (caster) {
+            const proxy = new THREE.InstancedMesh(caster.geometry, caster.material, n);
+            mats.forEach((m, i) => proxy.setMatrixAt(i, m));
+            proxy.castShadow = true;
+            proxy.frustumCulled = false;
+            proxy.layers.set(1);
+            parent.add(proxy);
+          }
           return { mats, colors, xs, zs, n, near: make(variant.near), far: make(variant.far) };
         });
         currentLods.push(lod);
@@ -1438,7 +1463,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     const model = createBoatModel();
     const blank = boats.map(() => new THREE.Matrix4());
-    const hulls = addInstanced(model.hull, boatMaterial, blank, { colors: boats.map(() => new THREE.Color(rand() < 0.6 ? '#e8e6df' : '#2d3a52')), castShadow: true, parent });
+    const hulls = addInstanced(model.hull, boatMaterial, blank, { colors: boats.map(() => new THREE.Color(rand() < 0.6 ? '#e8e6df' : '#2d3a52')), parent });
     const lights = addInstanced(model.windows, houseWindowMaterial, blank, { colors: boats.map(() => WINDOW_LIT[0]), parent });
     for (const m of [hulls, lights]) {
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -2128,7 +2153,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           const m = new THREE.InstancedMesh(p.geometry, p.material, n);
           if (p.tint) m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
           m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-          m.castShadow = !!p.shadow;
+          m.castShadow = false; // moving: no shadow, so the shadow map can stay still
           m.frustumCulled = false; // cars move, so cached bounds would go stale
           m.count = count;
           parent.add(m);
@@ -2650,8 +2675,63 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   resize();
 
   // --- Loop -----------------------------------------------------------------------
+  // Adaptive quality: a ladder from cheapest to best. If frames run slow,
+  // step down (edge smoothing off first, then fewer pixels); with plenty of
+  // headroom, step back up, but not into a level that was too slow lately.
+  const ladder = [0.7, 0.85, 1, 1.25, 1.5]
+    .filter((r) => r < maxPixelRatio - 0.01)
+    .map((ratio) => ({ ratio, samples: 0 }))
+    .concat([{ ratio: maxPixelRatio, samples: 0 }, { ratio: maxPixelRatio, samples: 2 }]);
+  let level = ladder.length - 1;
+  const failedAt = ladder.map(() => -Infinity);
+  const perf = { time: 0, frames: 0, fast: 0 };
+  function applyQuality() {
+    const { ratio, samples } = ladder[level];
+    for (const target of [composer.renderTarget1, composer.renderTarget2]) {
+      if (target.samples !== samples) {
+        target.samples = samples;
+        target.dispose();
+      }
+    }
+    if (ratio !== pixelRatio) {
+      pixelRatio = ratio;
+      renderer.setPixelRatio(pixelRatio);
+      composer.setPixelRatio(pixelRatio);
+      resize();
+    }
+  }
+  function adaptQuality(raw, now) {
+    if (raw > 0.25) {
+      perf.time = 0; // tab was hidden or the page stalled: don't count it
+      perf.frames = 0;
+      return;
+    }
+    perf.time += raw;
+    perf.frames += 1;
+    if (perf.time < 2) return;
+    const avg = perf.time / perf.frames;
+    perf.time = 0;
+    perf.frames = 0;
+    if (avg > 1 / 45 && level > 0) {
+      failedAt[level] = now;
+      level -= 1;
+      perf.fast = 0;
+      applyQuality();
+    } else if (avg < 1 / 57 && level < ladder.length - 1) {
+      perf.fast += 1;
+      if (perf.fast >= 3 && now - failedAt[level + 1] > 60) {
+        level += 1;
+        perf.fast = 0;
+        applyQuality();
+      }
+    } else {
+      perf.fast = 0;
+    }
+  }
+
   renderer.setAnimationLoop(() => {
-    const delta = Math.min(clock.getDelta(), 0.1);
+    const rawDelta = clock.getDelta();
+    const delta = Math.min(rawDelta, 0.1);
     const now = clock.getElapsedTime();
     frameCount += 1;
 
@@ -2675,6 +2755,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     if (city) {
       for (const lod of city.lods) lod.update(camera.position, now);
       const grown = now - growStart > (city.growSpread || 1) + 0.3 + GROW_DURATION;
+      // Redraw shadows while the city grows, and twice more once it's done.
+      if (!grown) shadowFrames = 2;
+      if (shadowFrames > 0) {
+        renderer.shadowMap.needsUpdate = true;
+        if (grown) shadowFrames -= 1;
+      }
       if (grown) {
         city.lateGroup.visible = true;
         if (labelsWanted) labelRenderer.domElement.classList.add('is-ready');
@@ -2703,6 +2789,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     if (frameCount % 4 === 0) declutterLabels(viewWidth, viewHeight);
 
+    // Frames that redraw the shadow map are slow by design: don't judge
+    // the machine by them.
+    if (renderer.shadowMap.needsUpdate) adaptQuality(1, now);
+    else adaptQuality(rawDelta, now);
+
     composer.render(delta);
     labelRenderer.render(scene, camera);
   });
@@ -2721,6 +2812,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       return {
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
+        quality: `${level + 1}/${ladder.length}`,
         lodItems: currentLods.map((l) => l.sets.reduce((n, set) => n + (set ? set.n : 0), 0)),
       };
     },

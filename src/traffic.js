@@ -8,8 +8,8 @@
 // Plain data: scene.js reads each car's pose and draws it.
 
 const STOP_GAP = 1.6; // bumper-to-bumper gap when queueing
-const ACCEL = 4;
-const BRAKE = 10;
+const ACCEL = 7;
+const BRAKE = 18;
 const SIGNAL_CYCLE = 22; // seconds: green, amber and red for both directions
 
 /**
@@ -100,7 +100,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     const s0 = clearAt(edge, from);
     const s1 = e.len - clearAt(edge, to);
     const type = pickType();
-    const cruise = (e.kind === 'local' ? 5.5 : 8) + rand() * 3;
+    const cruise = (e.kind === 'local' ? 9 : 13) + rand() * 4;
     cars.push({
       type,
       length: types[type].length,
@@ -225,7 +225,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
         const leader = list[idx - 1];
         if (leader) {
           const gap = leader.s - car.s - (leader.length + car.length) / 2 - STOP_GAP;
-          target = Math.min(target, Math.max(0, gap) * 1.6);
+          target = Math.min(target, Math.max(0, gap) * 2);
         }
         // Stop at the line on red (and on amber unless too close to stop).
         const n = nodes[node];
@@ -234,11 +234,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
           const state = signalState(signals[n.signal], ux, uz, now);
           const toLine = end - 0.4 - car.length / 2 - car.s;
           if (state === 'red' || (state === 'amber' && toLine > 2.5)) {
-            if (toLine > -0.2) target = Math.min(target, Math.max(0, toLine) * 1.4);
+            if (toLine > -0.2) target = Math.min(target, Math.max(0, toLine) * 1.8);
           }
         }
         // Ease off before a corner.
-        target = Math.min(target, 3 + Math.max(0, end - car.s) * 0.8);
+        target = Math.min(target, 5 + Math.max(0, end - car.s) * 1.2);
 
         const dv = target - car.speed;
         car.speed = Math.max(0, car.speed + Math.max(-BRAKE * delta, Math.min(ACCEL * delta, dv)));
@@ -253,7 +253,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
 
     for (const car of cars) {
       if (car.turn) {
-        const turnSpeed = Math.max(2.5, Math.min(car.speed, 4.5));
+        const turnSpeed = Math.max(4, Math.min(car.speed, 7));
         car.speed = turnSpeed;
         car.turn.u += (turnSpeed * delta) / car.turn.len;
         if (car.turn.u >= 1) {
