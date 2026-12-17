@@ -67,7 +67,7 @@ const MAX_PEOPLE = 900;
 const SIDEWALK = 1.25; // pavement round each city block, kerb included
 const MAX_TREES = 4000;
 const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
-const WATER_LEVEL = 0.1;
+const WATER_LEVEL = 0.3; // well above the ground plane that runs under the river
 const HOUSE_COLORS = ['#8a8898', '#7a8292', '#958676', '#737c8a', '#a09284', '#857c78', '#9c8f7a', '#7d8a86'];
 const ROOF_COLORS = ['#4a3f44', '#6a4436', '#3f4a58', '#55504f', '#73503d', '#2f3a33', '#5b3030'];
 const LAWN_COLOR = new THREE.Color('#33603a');
@@ -263,6 +263,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // slow ripples catching a little moonlight.
   const waterMaterial = new THREE.ShaderMaterial({
     fog: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,
@@ -899,7 +902,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const c = overWater ? across : across < lo ? lo + len / 2 + 0.6 : hi - len / 2 - 0.6;
       const [x, z] = at(c, along + (rand() - 0.5) * 0.6);
       const [w, d] = size(len, 1.1 + rand() * 0.5);
-      streaks.push(boxMatrix(x, WATER_LEVEL + 0.02, z, w, 1, d));
+      streaks.push(boxMatrix(x, WATER_LEVEL + 0.15, z, w, 1, d));
     }
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), reflectionMaterial, streaks);
 
@@ -916,14 +919,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         }
         return pts;
       };
-      addPrism(outline(1), 0, 0.22, sandMaterial);
-      addPrism(outline(0.8), 0, 0.42, parkMaterial);
+      addPrism(outline(1), 0, WATER_LEVEL + 0.15, sandMaterial);
+      addPrism(outline(0.8), 0, WATER_LEVEL + 0.35, parkMaterial);
       const count = Math.round((isl.len * isl.wid) / 22);
       for (let i = 0; i < count; i++) {
         const ang = islandRand() * Math.PI * 2;
         const rr = Math.sqrt(islandRand()) * 0.62;
         const [x, z] = at(isl.c + Math.sin(ang) * (isl.wid / 2) * rr, isl.a + Math.cos(ang) * (isl.len / 2) * rr);
-        trees.add(x, 0.42, z, 0.7 + islandRand() * 0.6, islandRand);
+        trees.add(x, WATER_LEVEL + 0.35, z, 0.7 + islandRand() * 0.6, islandRand);
       }
     }
 
