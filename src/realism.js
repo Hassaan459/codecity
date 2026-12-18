@@ -15,6 +15,7 @@ import * as THREE from 'three';
  * higher, so the shadows stay short and readable.)
  */
 export const MOON_DIR = new THREE.Vector3(0.8437, 0, -0.5369).multiplyScalar(Math.cos(THREE.MathUtils.degToRad(6))).setY(Math.sin(THREE.MathUtils.degToRad(6))).normalize();
+export const SUN_DIR = new THREE.Vector3(-0.55, 0.82, 0.42).normalize();
 const glslVec3 = (v) => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
 
 // Value noise shared by the wet-road material and the light reflections,
@@ -231,16 +232,16 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
 }
 
 /**
- * A small night-sky scene (deep blue overhead, warm city haze at the
- * horizon, a moon) turned into a reflection map: wet roads, glass and car
- * paint reflect it.
+ * Bake a reflection map for the selected sky. Glass, roads and vehicle
+ * paint can share the same environment texture.
  */
-export function createNightEnvironment(renderer) {
+export function createSkyEnvironment(renderer, daylight = false) {
   const envScene = new THREE.Scene();
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(10, 48, 24),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
+      defines: daylight ? { DAYLIGHT: 1 } : {},
       vertexShader: /* glsl */ `
         varying vec3 vDir;
         void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
@@ -249,6 +250,13 @@ export function createNightEnvironment(renderer) {
         void main() {
           vec3 d = normalize(vDir);
           float h = d.y;
+          #ifdef DAYLIGHT
+          vec3 c = mix(vec3(0.64, 0.76, 0.85), vec3(0.18, 0.39, 0.68), smoothstep(0.0, 0.87, h));
+          c = mix(c, vec3(0.24, 0.26, 0.23), smoothstep(0.0, 0.45, -h));
+          float sun = max(dot(d, ${glslVec3(SUN_DIR)}), 0.0);
+          c += vec3(2.0, 1.82, 1.51) * smoothstep(0.9991, 0.9995, sun);
+          c += vec3(0.09, 0.08, 0.06) * pow(sun, 10.0);
+          #else
           vec3 top = vec3(0.012, 0.018, 0.045);
           vec3 mid = vec3(0.04, 0.055, 0.11);
           vec3 glow = vec3(0.32, 0.2, 0.12);
@@ -261,6 +269,7 @@ export function createNightEnvironment(renderer) {
           float mc = dot(d, moonDir);
           c += vec3(1.25, 1.22, 1.15) * smoothstep(0.99932, 0.99950, mc);
           c += vec3(0.1, 0.1, 0.13) * pow(max(mc, 0.0), 60.0) + vec3(0.05, 0.055, 0.08) * pow(max(mc, 0.0), 8.0);
+          #endif
           gl_FragColor = vec4(c, 1.0);
         }`,
     })
@@ -269,6 +278,8 @@ export function createNightEnvironment(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const env = pmrem.fromScene(envScene, 0).texture;
   pmrem.dispose();
+  dome.geometry.dispose();
+  dome.material.dispose();
   return env;
 }
 

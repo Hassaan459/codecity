@@ -1305,7 +1305,7 @@ body.is-landing .loader {
 }
 .city-options p { margin: 8px 0; }
 .city-options p:empty { display: none; }
-.city-options select, .move-pad button, .city-options input[type="text"] {
+.city-options select, .city-options input[type="text"] {
   background: #151d2e;
   color: #f1f5fd;
   border: 1px solid #52627e;
@@ -1315,8 +1315,6 @@ body.is-landing .loader {
   font: inherit;
 }
 .city-options select { margin: 3px 0 3px 6px; }
-.move-pad { display: flex; gap: 4px; flex-wrap: wrap; }
-.move-pad button { min-width: 44px; touch-action: none; }
 .city-options .btn { margin-top: 6px; }
 #explore-tools [hidden], .city-options[hidden] { display: none; }
 .file-view { font-size: 0.79rem; margin: 8px 0; }
@@ -1426,7 +1424,7 @@ body.is-landing .loader {
 @media (max-width: 880px), (pointer: coarse) {
   .icon-btn { width: 44px; height: 44px; }
   .chip, .topbar .repo-form input, .topbar .repo-form__submit, .file-card__actions .btn,
-  .city-options .btn, .city-options select, .move-pad button, .tools-heading .tool-link { min-height: 44px; }
+  .city-options .btn, .city-options select, .tools-heading .tool-link { min-height: 44px; }
   .repo-overview summary, .legend__title, .file-view summary, #city-tools summary,
   .repo-tool-links .tool-link { min-height: 44px; padding-block: 11px; }
   .file-card { max-height: calc(100dvh - 130px); overflow: auto; }
@@ -1452,4 +1450,183 @@ body.is-landing .loader {
 @media (max-height: 500px) and (max-width: 950px) {
   .hero__title { font-size: clamp(46px, 11vw, 84px); }
   .hero__lede { margin-bottom: 12px; }
+}
+
+/* Sky preview and city tools */
+.hero > .sky-toggle { margin-top: 14px; }
+.sky-toggle[aria-pressed="true"] {
+  border-color: var(--amber);
+  color: var(--amber-hi);
+  background: #332819;
+}
+
+.is-daylight #stage::after {
+  background:
+    radial-gradient(ellipse 75% 70% at 6% 100%, rgba(4, 7, 15, 0.93), rgba(4, 7, 15, 0.78) 40%, transparent 100%),
+    linear-gradient(to top, rgba(4, 7, 15, 0.58), transparent 59%);
+}
+
+.repo-tool-links { column-gap: 13px; align-items: center; }
+.repo-tool-links #start-drive {
+  min-height: 38px;
+  margin-left: auto;
+  padding-inline: 14px;
+  color: var(--amber-hi);
+  border-color: rgba(255, 181, 71, 0.48);
+}
+#drive-status:empty { display: none; }
+
+#city-tools {
+  --tools-inset: max(var(--gutter), env(safe-area-inset-top));
+  top: calc(var(--tools-inset) + 64px);
+  left: max(var(--gutter), env(safe-area-inset-left));
+  right: auto;
+  bottom: auto;
+  width: min(364px, calc(100% - var(--gutter) * 2));
+  max-height: calc(100dvh - var(--tools-inset) - 80px - env(safe-area-inset-bottom));
+  z-index: 31;
+  padding: 0 16px 12px;
+  background: var(--glass-strong);
+  overscroll-behavior: contain;
+  scroll-padding-top: 56px;
+}
+#city-tools .tools-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-inline: -16px;
+  padding: 6px 16px;
+  background: #101a2d;
+  border-bottom: 1px solid var(--line);
+}
+#city-tools h2 { margin: 0; font-size: 1.12rem; }
+#city-tools h3 { margin: 0 0 8px; font-size: 0.93rem; }
+#city-tools .tool-section { padding: 13px 0; }
+#city-tools .tool-section + .tool-section { border-top: 1px solid var(--line); }
+#city-tools select { width: 100%; margin: 0; }
+#city-tools .tool-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#city-tools .tool-actions .btn { margin: 0; min-height: 40px; line-height: 1.25; text-align: center; }
+#city-tools .export-brand { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+#city-tools summary { font-weight: 600; }
+#export-preview .btn { margin-top: 8px; }
+#export-preview :is(img, video) { background: #080f1c; }
+.has-city-tools :is(.legend, .file-card, .hint) { display: none; }
+body:has(:is(#graphics-panel, #explore-tools):not([hidden])) .file-card { display: none; }
+
+/* Low chrome while driving. Keep the road and car clear at screen centre. */
+.is-driving :is(.topbar, .repo-panel, .legend, .view-tools, .file-card, .hint, .socials, .tooltip) {
+  display: none;
+}
+.drive-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+}
+.drive-hud:focus { outline: none; }
+.drive-hud button { pointer-events: auto; min-height: 44px; }
+.drive-hud__bar {
+  position: absolute;
+  top: max(var(--gutter), env(safe-area-inset-top));
+  left: max(var(--gutter), env(safe-area-inset-left));
+  right: max(var(--gutter), env(safe-area-inset-right));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.drive-hud__speed,
+.drive-hud__actions,
+.drive-hud__help,
+.drive-hud__touch button {
+  background: #0b1324eb;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 10px 26px -11px #030610c9;
+}
+.drive-hud__speed {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 13px;
+  white-space: nowrap;
+}
+#drive-speed {
+  min-width: 2ch;
+  font-family: var(--font-code);
+  font-size: clamp(23px, 4vw, 37px);
+  line-height: 1.12;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.drive-hud__unit { color: var(--muted); font-size: 0.76rem; }
+.drive-hud__gear {
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--amber-hi);
+  font: 0.82rem var(--font-code);
+}
+.drive-hud__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  padding: 4px;
+  border-radius: 12px;
+}
+.drive-hud__help {
+  position: absolute;
+  bottom: max(var(--gutter), env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - var(--gutter) * 2);
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 10px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.drive-hud__touch { display: none; }
+.drive-hud__touch-group { display: flex; align-items: flex-end; gap: 6px; }
+.drive-hud__touch button {
+  min-width: 48px;
+  min-height: 50px;
+  padding-inline: 8px;
+  border-radius: 10px;
+  touch-action: none;
+  user-select: none;
+  font-size: 0.84rem;
+}
+.drive-hud__touch button[data-drive-control="forward"] { color: var(--amber-hi); border-color: #c18a408f; }
+.drive-hud__touch button.is-held { background: #5b3b19; border-color: var(--amber-hi); }
+
+@media (max-width: 880px) {
+  .has-city-tools .repo-panel { display: none; }
+  body:has(:is(#view-panel, #graphics-panel, #explore-tools):not([hidden])) :is(.repo-panel, .legend) {
+    display: none;
+  }
+  #city-tools { width: calc(100% - var(--gutter) * 2); }
+  .repo-tool-links #start-drive { min-height: 44px; }
+  body:has(.file-card:not([hidden])) .legend { display: none; }
+}
+
+@media (pointer: coarse), (max-width: 760px) {
+  .drive-hud__help { display: none; }
+  .drive-hud__touch {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    position: absolute;
+    left: max(var(--gutter), env(safe-area-inset-left));
+    right: max(var(--gutter), env(safe-area-inset-right));
+    bottom: max(var(--gutter), env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 500px) {
+  .drive-hud__actions .btn { padding-inline: 7px; font-size: 0.77rem; }
+  .drive-hud__speed { padding-inline: 8px; gap: 4px; }
 }

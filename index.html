@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>CodeCity: see any GitHub repository as a city</title>
-  <meta name="description" content="Type a GitHub repository and walk through it as a 3D city at night. Folders become districts, files become buildings, and taller buildings are bigger files." />
+  <meta name="description" content="Explore a public GitHub repository as a 3D city. Folders become districts, files become buildings, and taller buildings are bigger files." />
   <meta name="theme-color" content="#0c1528" />
   <meta property="og:title" content="CodeCity" />
   <meta property="og:description" content="Any GitHub repository, rebuilt as a 3D city at night." />
@@ -23,7 +23,7 @@
   <main class="hero" id="hero">
     <h1 class="hero__title">Code<span>City</span></h1>
     <p class="hero__lede">
-      Explore a GitHub repository as a city at night. Folders become districts,
+      Explore a GitHub repository as a 3D city. Folders become districts,
       and bigger files become taller buildings.
     </p>
     <div class="hero__form-slot" id="hero-form-slot">
@@ -47,6 +47,7 @@
       <button type="button" class="chip" data-repo="BurntSushi/ripgrep">BurntSushi/ripgrep</button>
       <button type="button" class="chip" data-repo="Hassaan459/FixForFlex">Hassaan459/FixForFlex</button>
     </div>
+    <button type="button" class="chip sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
   </main>
 
   <!-- Explore mode chrome -->
@@ -80,7 +81,9 @@
     <div class="repo-tool-links">
       <button type="button" class="tool-link" id="open-tools" aria-controls="city-tools" aria-expanded="false">History &amp; sharing</button>
       <button type="button" class="tool-link" id="open-video" aria-controls="city-tools" aria-expanded="false">Video export</button>
+      <button type="button" class="btn btn--ghost" id="start-drive" aria-describedby="drive-status">Drive</button>
     </div>
+    <p id="drive-status" class="snapshot-note" role="status"></p>
     <details class="file-view">
       <summary>File view and folders</summary>
       <label><input type="checkbox" id="source-only" /> Source only</label>
@@ -173,35 +176,48 @@
     </a>
   </nav>
 
-  <section class="panel city-options" id="city-tools" aria-label="City tools" hidden>
-    <div class="tools-heading"><strong>City tools</strong><button class="tool-link" id="close-tools">Close</button></div>
-    <label for="snapshot">History</label>
-    <select id="snapshot">
-      <option value="0">Current branch</option>
-      <option value="7">7 days ago</option>
-      <option value="30">30 days ago</option>
-      <option value="180">180 days ago</option>
-      <option value="365">1 year ago</option>
-    </select>
-    <p class="snapshot-note">Samples the last commit on or before each date. Up to two GitHub requests per sample.</p>
-    <p id="history-status" role="status"></p>
-    <div class="tool-actions">
-      <button class="btn btn--ghost" id="copy-view">Copy view link</button>
-      <button class="btn btn--ghost" id="copy-file">Copy file link</button>
+  <section class="panel city-options" id="city-tools" aria-labelledby="city-tools-title" hidden>
+    <div class="tools-heading">
+      <h2 id="city-tools-title">City tools</h2>
+      <button type="button" class="tool-link" id="close-tools">Close</button>
     </div>
-    <input type="text" id="manual-link" aria-label="Link to copy" readonly hidden />
-    <label><input type="checkbox" id="brand-shot" /> Include repository name in PNG</label>
-    <div class="tool-actions">
-      <button class="btn btn--ghost" id="large-shot">High-res PNG</button>
-      <button type="button" class="btn btn--ghost" id="tour-video" aria-describedby="export-status">Record tour video</button>
-    </div>
-    <p id="export-status" role="status" tabindex="-1"></p>
-    <div id="export-preview" hidden>
-      <a id="save-export" class="tool-link" download>Save again</a>
-      <img id="image-preview" alt="Exported city" hidden />
-      <video id="video-preview" controls playsinline hidden></video>
-    </div>
-    <details>
+    <section class="tool-section" aria-labelledby="history-title">
+      <h3 id="history-title">History</h3>
+      <label class="sr-only" for="snapshot">Snapshot date</label>
+      <select id="snapshot">
+        <option value="0">Current branch</option>
+        <option value="7">7 days ago</option>
+        <option value="30">30 days ago</option>
+        <option value="180">180 days ago</option>
+        <option value="365">1 year ago</option>
+      </select>
+      <p class="snapshot-note">Shows the last commit on or before the selected date.</p>
+      <p id="history-status" role="status"></p>
+    </section>
+    <section class="tool-section" aria-labelledby="sharing-title">
+      <h3 id="sharing-title">Share</h3>
+      <div class="tool-actions">
+        <button class="btn btn--ghost" id="copy-view">Copy view link</button>
+        <button class="btn btn--ghost" id="copy-file">Copy file link</button>
+      </div>
+      <input type="text" id="manual-link" aria-label="Link to copy" readonly hidden />
+      <p id="share-status" role="status"></p>
+    </section>
+    <section class="tool-section" id="media-tools" aria-labelledby="export-title">
+      <h3 id="export-title">Export</h3>
+      <div class="tool-actions">
+        <button class="btn btn--ghost" id="large-shot">High-res PNG</button>
+        <button type="button" class="btn btn--ghost" id="tour-video" aria-describedby="export-status">Record tour video</button>
+      </div>
+      <label class="export-brand"><input type="checkbox" id="brand-shot" /> Include repository name in PNG</label>
+      <p id="export-status" role="status" tabindex="-1"></p>
+      <div id="export-preview" hidden>
+        <img id="image-preview" alt="Exported city" hidden />
+        <video id="video-preview" controls playsinline hidden></video>
+        <a id="save-export" class="btn btn--ghost" download>Save again</a>
+      </div>
+    </section>
+    <details class="tool-section">
       <summary>Scene settings</summary>
       <div id="scene-settings">
         <label><input type="checkbox" value="traffic" /> Traffic</label>
@@ -212,7 +228,7 @@
         <label><input type="checkbox" value="bloom" /> Bloom</label>
         <label><input type="checkbox" value="reflections" /> Wet surfaces</label>
       </div>
-      <p class="snapshot-note">Graphics quality also limits these effects.</p>
+      <p class="snapshot-note">Graphics quality and daylight also limit some effects.</p>
       <button class="tool-link" id="reset-scene">Reset scene settings</button>
     </details>
   </section>
@@ -221,28 +237,38 @@
     <label for="explore-mode">Camera</label>
     <select id="explore-mode">
       <option value="orbit">Orbit</option>
-      <option value="walk">Street walk</option>
-      <option value="fly">Free flight</option>
+      <option value="drive">Drive</option>
       <option value="tour">City tour</option>
     </select>
-    <div id="move-tools" hidden>
-      <label for="move-speed">Speed</label>
-      <select id="move-speed">
-        <option value="0.5">Slow</option><option value="1" selected>Normal</option><option value="2">Fast</option>
-      </select>
-      <p>Drag the scene to look. Use WASD, arrow keys or the buttons below.</p>
-      <div class="move-pad" aria-label="Movement controls">
-        <button type="button" data-move="forward" aria-label="Move forward">↑</button>
-        <button type="button" data-move="left" aria-label="Move left">←</button>
-        <button type="button" data-move="back" aria-label="Move back">↓</button>
-        <button type="button" data-move="right" aria-label="Move right">→</button>
-        <button type="button" data-move="up" aria-label="Ascend">Rise</button>
-        <button type="button" data-move="down" aria-label="Descend">Lower</button>
-      </div>
-      <p id="fly-instructions" hidden>Use Q and E to descend and ascend.</p>
-    </div>
     <button type="button" class="btn" id="exit-exploration" hidden>Return to orbit</button>
     <p id="camera-status" role="status"></p>
+  </section>
+
+  <section id="drive-hud" class="drive-hud" aria-label="Driving controls" tabindex="-1" hidden>
+    <div class="drive-hud__bar">
+      <div class="drive-hud__speed">
+        <span id="drive-speed">0</span>
+        <span class="drive-hud__unit">km/h</span>
+        <span id="drive-gear" class="drive-hud__gear" aria-label="Forward">D</span>
+      </div>
+      <div class="drive-hud__actions">
+        <button type="button" class="btn btn--ghost sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
+        <button type="button" class="btn btn--ghost" id="reset-car" aria-keyshortcuts="R">Reset car</button>
+        <button type="button" class="btn btn--ghost" id="exit-drive" aria-keyshortcuts="Escape">Exit drive</button>
+      </div>
+    </div>
+    <p class="drive-hud__help">WASD or arrow keys to drive · Space for handbrake · R to reset</p>
+    <div class="drive-hud__touch" aria-label="Steering and pedals">
+      <div class="drive-hud__touch-group">
+        <button type="button" data-drive-control="left" aria-label="Steer left">←</button>
+        <button type="button" data-drive-control="right" aria-label="Steer right">→</button>
+      </div>
+      <div class="drive-hud__touch-group">
+        <button type="button" data-drive-control="handbrake" aria-label="Handbrake">Slide</button>
+        <button type="button" data-drive-control="back">Brake / Rev</button>
+        <button type="button" data-drive-control="forward">Gas</button>
+      </div>
+    </div>
   </section>
 
   <section class="panel view-panel" id="view-panel" aria-labelledby="view-title" hidden>
@@ -253,13 +279,14 @@
     <div class="tool-actions">
       <button type="button" class="btn btn--ghost" id="fullscreen" hidden>Enter fullscreen</button>
       <button type="button" class="btn btn--ghost" id="focus-view">Hide panels</button>
+      <button type="button" class="btn btn--ghost sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
     </div>
     <p id="view-status" role="status"></p>
     <h3>Explore a city</h3>
     <ul class="view-guide">
       <li>Drag to orbit. Scroll or pinch to zoom.</li>
       <li>Select a building for file details, or use Find a file.</li>
-      <li>Use Camera modes to walk, fly or tour the city.</li>
+      <li>Use Drive to take the wheel, or Camera modes for a city tour.</li>
     </ul>
   </section>
   <button type="button" class="btn btn--ghost" id="restore-view" hidden>Show panels</button>

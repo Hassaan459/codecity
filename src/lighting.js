@@ -337,11 +337,12 @@ export function createCityLighting(renderer) {
  */
 export function addGrade(outputPass) {
   const material = outputPass.material;
-  const uniforms = { uAspect: { value: 1 }, uVignette: { value: 0.19 } };
+  const uniforms = { uAspect: { value: 1 }, uVignette: { value: 0.19 }, uGrade: { value: 1 } };
   Object.assign(material.uniforms, uniforms);
   const pars = /* glsl */ `
     uniform float uAspect;
     uniform float uVignette;
+    uniform float uGrade;
     float gradeHash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
   `;
   const grade = /* glsl */ `
@@ -359,6 +360,7 @@ export function addGrade(outputPass) {
       c = mix(vec3(g), c, 1.0 + 0.08 * hi);
       vec3 over = max(c - 0.86, 0.0);
       c = min(c, 0.86) + over / (1.0 + 6.0 * over);
+      c = mix(gl_FragColor.rgb, c, uGrade);
       // Vignette.
       vec2 q = (vUv - 0.5) * vec2(uAspect, 1.0);
       c *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));

@@ -21,9 +21,11 @@ import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } f
 import { loadCars } from './assets.js';
 import { loadRealTrees } from './trees.js';
 import { loadHouses } from './houses.js';
-import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness, MOON_DIR } from './realism.js';
+import { loadGroundTextures, texturize, createSkyEnvironment, createLightReflections, wetness, MOON_DIR, SUN_DIR } from './realism.js';
 import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
 import { createCityLighting, addGrade } from './lighting.js';
+import { createDrivingCourse, createDriver } from './drive.js';
+import { createPlayerCar } from './player-car.js';
 import {
   createVehicleModels,
   createPersonModel,
@@ -207,6 +209,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // at the horizon is exactly the fog colour: the fogged ground meets it with
   // no visible seam whatever the camera angle.
   const groundTextures = loadGroundTextures(renderer);
+  let daylight = false;
+  const dayUniform = { value: 0 };
   const cloudCover = { value: 1 };
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(1, 48, 24),
@@ -219,6 +223,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uMid: { value: new THREE.Color(SKY_MID) },
         uHorizon: { value: new THREE.Color(HORIZON) },
         uMoonDir: { value: MOON_DIR },
+        uSunDir: { value: SUN_DIR },
+        uDay: dayUniform,
         uDrift: { value: 0 },
         uCloudCover: cloudCover,
         uNoise: { value: groundTextures.grass.noise },
@@ -236,6 +242,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uniform vec3 uMid;
         uniform vec3 uHorizon;
         uniform vec3 uMoonDir;
+        uniform vec3 uSunDir;
+        uniform float uDay;
         uniform float uDrift;
         uniform float uDetail;
         uniform float uCloudCover;
@@ -269,10 +277,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           float ridge = 0.016 + 0.02 * (0.5 + 0.5 * sin(az * 3.0 + 1.3)) * (0.65 + 0.35 * sin(az * 7.0 + 0.4))
             + 0.005 * sin(az * 19.0 + 2.0) + 0.0025 * sin(az * 41.0);
           float hill = (1.0 - smoothstep(ridge - 0.0015, ridge + 0.0015, h)) * smoothstep(-0.004, ridge * 0.7, h);
-          c = mix(c, uHorizon * 0.55, hill * 0.8);
+          c = mix(c, uHorizon * mix(0.55, 0.82, uDay), hill * 0.8);
           vec2 lc = vec2(az * 420.0, h * 900.0);
           float lights = step(0.985, hash(floor(lc))) * (1.0 - smoothstep(0.0, 0.3, length(fract(lc) - 0.5)));
-          c += vec3(1.0, 0.72, 0.4) * lights * hill * (1.0 - smoothstep(ridge * 0.3, ridge, h)) * 0.55;
+          if (uDay < 0.5) c += vec3(1.0, 0.72, 0.4) * lights * hill * (1.0 - smoothstep(ridge * 0.3, ridge, h)) * 0.55;
           // The moon (realism.js puts it in the same place in the reflection
           // map): a disc with dark maria and craters, dimmer towards its
           // rim, a soft halo and a wide glow. Its size in radians is MOON_R.
@@ -302,45 +310,53 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             }
             cover = smoothstep(0.45, 0.69, density) * smoothstep(0.005, 0.085, h) * uCloudCover;
           }
-          // Stars: two layers of fixed points (no twinkling), jittered off
-          // their grid, with a spread of brightness and colour; none behind
-          // the hills, in the haze or in the moon's glare.
-          float starMask = smoothstep(0.02, 0.22, h) * (1.0 - hill) * smoothstep(1.6, 5.0, mr);
-          vec3 stars = vec3(0.0);
-          for (int L = 0; L < 2; L++) {
-            float scale = L == 0 ? 64.0 : 150.0;
-            vec2 cell = vec2(az, asin(clamp(h, -1.0, 1.0))) * scale;
-            vec2 id = floor(cell);
-            float r1 = hash(id + float(L) * 17.0);
-            if (r1 < (L == 0 ? 0.955 : 0.93)) continue;
-            vec2 jitter = vec2(hash(id + 3.1), hash(id + 5.7)) * 0.6 + 0.2;
-            float dist = length(fract(cell) - jitter);
-            float bright = pow(hash(id + 9.3), 4.0) * (L == 0 ? 2.2 : 0.6) + (L == 0 ? 0.35 : 0.12);
-            // At least a pixel across, so they don't shimmer as the view turns.
-            float size = L == 0 ? 0.07 + 0.025 * bright : 0.13;
-            float temp = hash(id + 11.9);
-            vec3 tint = temp < 0.25 ? vec3(1.0, 0.82, 0.62) : temp > 0.8 ? vec3(0.72, 0.82, 1.0) : vec3(0.92, 0.94, 1.0);
-            stars += tint * bright * (1.0 - smoothstep(0.0, size, dist));
+          if (uDay > 0.5) {
+            float sun = max(0.0, dot(d, uSunDir));
+            c += vec3(0.16, 0.135, 0.095) * pow(sun, 13.0);
+            c += vec3(2.1, 1.83, 1.44) * smoothstep(0.99932, 0.99958, sun);
+            vec3 cloud = mix(vec3(0.46, 0.57, 0.69), vec3(0.92, 0.96, 1.0), clamp(cover * 0.54 + rim * 0.46, 0.0, 1.0));
+            c = mix(c, cloud, cover * 0.76);
+          } else {
+            // Stars: two layers of fixed points (no twinkling), jittered off
+            // their grid, with a spread of brightness and colour; none behind
+            // the hills, in the haze or in the moon's glare.
+            float starMask = smoothstep(0.02, 0.22, h) * (1.0 - hill) * smoothstep(1.6, 5.0, mr);
+            vec3 stars = vec3(0.0);
+            for (int L = 0; L < 2; L++) {
+              float scale = L == 0 ? 64.0 : 150.0;
+              vec2 cell = vec2(az, asin(clamp(h, -1.0, 1.0))) * scale;
+              vec2 id = floor(cell);
+              float r1 = hash(id + float(L) * 17.0);
+              if (r1 < (L == 0 ? 0.955 : 0.93)) continue;
+              vec2 jitter = vec2(hash(id + 3.1), hash(id + 5.7)) * 0.6 + 0.2;
+              float dist = length(fract(cell) - jitter);
+              float bright = pow(hash(id + 9.3), 4.0) * (L == 0 ? 2.2 : 0.6) + (L == 0 ? 0.35 : 0.12);
+              // At least a pixel across, so they don't shimmer as the view turns.
+              float size = L == 0 ? 0.07 + 0.025 * bright : 0.13;
+              float temp = hash(id + 11.9);
+              vec3 tint = temp < 0.25 ? vec3(1.0, 0.82, 0.62) : temp > 0.8 ? vec3(0.72, 0.82, 1.0) : vec3(0.92, 0.94, 1.0);
+              stars += tint * bright * (1.0 - smoothstep(0.0, size, dist));
+            }
+            c += stars * starMask * 0.85;
+            // A faint glow band of distant stars across the high sky.
+            float bandDist = dot(d, normalize(vec3(0.35, 0.55, 0.76))) * 3.2;
+            float band = exp(-bandDist * bandDist);
+            c += vec3(0.05, 0.055, 0.08) * band * fbm(vec2(az * 6.0, h * 9.0)) * smoothstep(0.08, 0.5, h);
+            // Moon glow first (under the disc), then the disc itself.
+            float glow = mc > 0.0 ? pow(mc, 40.0) : 0.0;
+            c += vec3(0.065, 0.08, 0.13) * glow * (1.0 - hill * 0.6);
+            c += vec3(0.11, 0.12, 0.16) * exp(-max(mr - 1.0, 0.0) * 1.6) * (1.0 - disc);
+            if (disc > 0.0) {
+              float maria = smoothstep(0.48, 0.66, fbm(mp * 1.7 + vec2(4.2, 1.3)));
+              float craters = fbm(mp * 6.5 + 2.0);
+              float limb = sqrt(max(0.0, 1.0 - mr * mr));
+              vec3 surface = vec3(1.0, 0.96, 0.89) * (1.0 - 0.48 * maria) * (0.86 + 0.28 * craters) * (0.72 + 0.28 * limb);
+              c = mix(c, surface * 0.95, disc);
+            }
+            vec3 cloud = mix(vec3(0.073, 0.077, 0.113), vec3(0.013, 0.023, 0.052), smoothstep(0.04, 0.5, h));
+            cloud += vec3(0.078, 0.1, 0.16) * (rim + 0.28) * (0.23 + glow);
+            c = mix(c, cloud, cover * (0.82 - 0.56 * disc));
           }
-          c += stars * starMask * 0.85;
-          // A faint glow band of distant stars across the high sky.
-          float bandDist = dot(d, normalize(vec3(0.35, 0.55, 0.76))) * 3.2;
-          float band = exp(-bandDist * bandDist);
-          c += vec3(0.05, 0.055, 0.08) * band * fbm(vec2(az * 6.0, h * 9.0)) * smoothstep(0.08, 0.5, h);
-          // Moon glow first (under the disc), then the disc itself.
-          float glow = mc > 0.0 ? pow(mc, 40.0) : 0.0;
-          c += vec3(0.065, 0.08, 0.13) * glow * (1.0 - hill * 0.6);
-          c += vec3(0.11, 0.12, 0.16) * exp(-max(mr - 1.0, 0.0) * 1.6) * (1.0 - disc);
-          if (disc > 0.0) {
-            float maria = smoothstep(0.48, 0.66, fbm(mp * 1.7 + vec2(4.2, 1.3)));
-            float craters = fbm(mp * 6.5 + 2.0);
-            float limb = sqrt(max(0.0, 1.0 - mr * mr));
-            vec3 surface = vec3(1.0, 0.96, 0.89) * (1.0 - 0.48 * maria) * (0.86 + 0.28 * craters) * (0.72 + 0.28 * limb);
-            c = mix(c, surface * 0.95, disc);
-          }
-          vec3 cloud = mix(vec3(0.073, 0.077, 0.113), vec3(0.013, 0.023, 0.052), smoothstep(0.04, 0.5, h));
-          cloud += vec3(0.078, 0.1, 0.16) * (rim + 0.28) * (0.23 + glow);
-          c = mix(c, cloud, cover * (0.82 - 0.56 * disc));
           // Fade the lunar halo into the same fog as the distant ground.
           c = mix(uHorizon, c, smoothstep(0.0, 0.014, h));
           gl_FragColor = vec4(c, 1.0);
@@ -357,7 +373,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // A dim, cool sky fill and a moon: most of what you see at street level
   // comes from the city's own lamps and windows, baked into a light map
   // (lighting.js) that every lit material reads.
-  scene.add(new THREE.HemisphereLight('#9bafdf', '#3b302e', 0.62));
+  const skyLight = new THREE.HemisphereLight('#9bafdf', '#3b302e', 0.62);
+  scene.add(skyLight);
 
   const moon = new THREE.DirectionalLight('#b9caff', 0.85);
   moon.castShadow = true;
@@ -376,7 +393,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const LAMP_LIGHT = new THREE.Color('#ffb46a');
 
   // --- Realism: photo textures and a night-sky reflection map -------------------
-  const nightEnv = createNightEnvironment(renderer);
+  const nightEnv = createSkyEnvironment(renderer);
+  let dayEnv;
+  const playerCar = createPlayerCar();
+  scene.add(playerCar.root);
 
   // --- Ground -------------------------------------------------------------------
   const ground = new THREE.Mesh(
@@ -778,7 +798,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     };
     city.grid = buildCollisionGrid(buildings, towers.centers);
     city.roads = roads.edges;
-    city.river = outskirts.river;
     changeExploration('orbit');
     applyEffects();
 
@@ -2839,7 +2858,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
   function fitShadowToCity(center, radius, maxHeight) {
-    const dir = new THREE.Vector3(0.55, 1.0, -0.35).normalize();
+    const dir = daylight ? SUN_DIR : new THREE.Vector3(0.55, 1.0, -0.35).normalize();
     const distance = radius * 2 + maxHeight * 2 + 60;
     moon.position.copy(center).addScaledVector(dir, distance);
     moon.target.position.copy(center);
@@ -3034,14 +3053,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   let modeChanged;
   let tourStart;
   let tourView;
-  let drag = null;
-  let speed = 1;
-  let yaw = 0, pitch = 0;
-  const movement = new Set();
-  const lookDirection = new THREE.Vector3();
-  const move = new THREE.Vector3();
-  const explorationKeys = { w: 'forward', arrowup: 'forward', s: 'back', arrowdown: 'back',
-    a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', e: 'up', q: 'down' };
+  let driver = null;
+  let chaseYaw = 0;
+  let chaseArm = 5.3;
+  let updateSpeed;
+  let speedReading = '';
+  const drivingKeys = { w: 'forward', arrowup: 'forward', s: 'back', arrowdown: 'back',
+    a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', ' ': 'handbrake' };
+  const heldKeys = new Set();
+  const driveControls = new Map();
+  const drivingInput = { forward: false, back: false, left: false, right: false, handbrake: false };
+  const driveView = () => exploration === 'drive';
 
   function isSolid(x, y, z) {
     const nearby = city.grid.get(`${Math.floor(x / COLLISION_CELL)},${Math.floor(z / COLLISION_CELL)}`) || [];
@@ -3053,56 +3075,31 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     });
   }
 
-  function dryGround(x, z) {
-    const river = city.river;
-    if (!river || river.samples.length < 2) return true;
-    const across = river.axis === 'x' ? x : z;
-    const along = river.axis === 'x' ? z : x;
-    const samples = river.samples;
-    const f = THREE.MathUtils.clamp((along - samples[0].a) / (samples[1].a - samples[0].a), 0, samples.length - 1.001);
-    const i = Math.floor(f);
-    const near = THREE.MathUtils.lerp(samples[i].near, samples[i + 1].near, f - i);
-    const far = THREE.MathUtils.lerp(samples[i].far, samples[i + 1].far, f - i);
-    return across < Math.min(near, far) - 0.6 || across > Math.max(near, far) + 0.6;
-  }
-
   function changeExploration(mode) {
-    if (!city || !['orbit', 'walk', 'fly', 'tour'].includes(mode)) return false;
+    if (!city || !['orbit', 'drive', 'tour'].includes(mode)) return false;
     if (mode === 'tour' && reducedMotion) return false;
     const previous = exploration;
+    if (mode === 'drive') {
+      city.drivingCourse ||= createDrivingCourse(city.roads, isSolid);
+      const spawn = city.drivingCourse.spawnNear(city.downtown.x, city.downtown.z);
+      if (!spawn) return false;
+      driver = createDriver(city.drivingCourse, spawn);
+    } else {
+      driver = null;
+    }
     exploration = mode;
-    movement.clear();
-    drag = null;
+    heldKeys.clear();
+    driveControls.clear();
     flight = null;
     controls.enabled = mode === 'orbit';
-    if (mode === 'orbit' && previous !== 'orbit') {
-      flyTo(cityView(), 0);
-    }
-    if (mode === 'walk' || mode === 'fly') {
+    playerCar.root.visible = driveView();
+    labelRenderer.domElement.classList.toggle('is-off', !labelsWanted || driveView());
+    if (mode === 'orbit' && previous !== 'orbit') flyTo(cityView(), 0);
+    if (driveView()) {
+      pointer.down = null;
       setHover(null);
       onHover?.(null, 0, 0);
-      camera.getWorldDirection(lookDirection);
-      yaw = Math.atan2(lookDirection.x, lookDirection.z);
-      pitch = Math.asin(lookDirection.y);
-      if (mode === 'walk') {
-        let best = Infinity;
-        let spawn = null;
-        for (const road of city.roads) {
-          if (road.elev) continue;
-          const x = (road.x1 + road.x2) / 2, z = (road.z1 + road.z2) / 2;
-          const distance = Math.hypot(x - city.downtown.x, z - city.downtown.z);
-          if (distance >= best || isSolid(x, 1.8, z) || !dryGround(x, z)) continue;
-          best = distance;
-          spawn = { x, z, yaw: Math.atan2(road.dx, road.dz) };
-        }
-        if (!spawn) {
-          changeExploration('orbit');
-          return false;
-        }
-        camera.position.set(spawn.x, 1.8, spawn.z);
-        yaw = spawn.yaw;
-        pitch = 0;
-      }
+      resetDriver();
     }
     if (mode === 'tour') {
       tourStart = clock.getElapsedTime();
@@ -3125,25 +3122,47 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       resolveCameraCollision();
       return;
     }
-    const walking = exploration === 'walk';
-    const p = camera.position;
-    const forward = Number(movement.has('forward')) - Number(movement.has('back'));
-    const right = Number(movement.has('right')) - Number(movement.has('left'));
-    const up = walking ? 0 : Number(movement.has('up')) - Number(movement.has('down'));
-    lookDirection.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
-    move.set(Math.sin(yaw) * forward - Math.cos(yaw) * right,
-      up + (walking ? 0 : lookDirection.y * forward),
-      Math.cos(yaw) * forward + Math.sin(yaw) * right).normalize();
-    move.multiplyScalar(delta * (walking ? 4 : 24) * speed);
-    const { bounds } = city;
-    const margin = DISTRICT_GAP * 2;
-    const ny = walking ? 1.8 : THREE.MathUtils.clamp(p.y + move.y, 1.8, bounds.maxHeight + city.radius * 4 + 100);
-    if (!isSolid(p.x, ny, p.z)) p.y = ny;
-    const nx = THREE.MathUtils.clamp(p.x + move.x, bounds.minX - margin, bounds.maxX + margin);
-    const nz = THREE.MathUtils.clamp(p.z + move.z, bounds.minZ - margin, bounds.maxZ + margin);
-    if (!isSolid(nx, p.y, p.z) && (!walking || dryGround(nx, p.z))) p.x = nx;
-    if (!isSolid(p.x, p.y, nz) && (!walking || dryGround(p.x, nz))) p.z = nz;
-    controls.target.copy(p).addScaledVector(lookDirection, Math.max(10, city.radius * 0.14));
+    if (driveView()) driveFrame(delta);
+  }
+
+  function resetDriver() {
+    if (!driver) return;
+    heldKeys.clear();
+    driveControls.clear();
+    driver.reset();
+    driveFrame(0, true);
+  }
+
+  function driveFrame(delta, snap = false) {
+    for (const action of Object.keys(drivingInput)) drivingInput[action] = false;
+    for (const pressed of heldKeys) drivingInput[drivingKeys[pressed]] = true;
+    for (const action of driveControls.values()) drivingInput[action] = true;
+    const pose = driver.update(delta, drivingInput);
+    playerCar.update(pose, drivingInput.back || drivingInput.handbrake);
+    const speed = Math.round(pose.speed * 3.6);
+    const reading = `${speed}|${pose.reversing}`;
+    if (speedReading !== reading || snap) {
+      speedReading = reading;
+      updateSpeed?.(speed, pose.reversing);
+    }
+
+    // Damp rotation independently of speed and shorten the arm near walls.
+    // Avoid positional lag so the car stays centred when braking.
+    const angle = pose.yaw - chaseYaw;
+    chaseYaw = snap || reducedMotion ? pose.yaw :
+      chaseYaw + Math.atan2(Math.sin(angle), Math.cos(angle)) * (1 - Math.exp(-8.5 * delta));
+    const sin = Math.sin(chaseYaw), cos = Math.cos(chaseYaw);
+    let length = 5.25 + Math.min(1.2, pose.speed * 0.05);
+    const height = 2.76 + Math.min(0.38, pose.speed * 0.02);
+    for (let d = 1.85; d <= length; d += 0.28) {
+      if (!isSolid(pose.x - sin * d, pose.y + height, pose.z - cos * d)) continue;
+      length = Math.max(1.6, d - 0.38);
+      break;
+    }
+    chaseArm = snap || length < chaseArm ? length :
+      THREE.MathUtils.lerp(chaseArm, length, 1 - Math.exp(-5.5 * delta));
+    camera.position.set(pose.x - sin * chaseArm, pose.y + height, pose.z - cos * chaseArm);
+    controls.target.set(pose.x + sin * 2.6, pose.y + 1.04, pose.z + cos * 2.6);
     camera.lookAt(controls.target);
   }
 
@@ -3151,13 +3170,50 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   function applyEffects() {
     cloudCover.value = effects.clouds === false ? 0 : 1;
-    bloom.enabled = effects.bloom !== false && quality.bloom;
-    wetness.value = effects.reflections !== false && quality.wet ? 1 : 0;
+    bloom.enabled = !daylight && effects.bloom !== false && quality.bloom;
+    wetness.value = effects.reflections !== false && quality.wet ? (daylight ? 0.12 : 1) : 0;
+    const environment = daylight ? dayEnv : nightEnv;
+    scene.traverse(object => {
+      if (object.material?.envMap === nightEnv || (dayEnv && object.material?.envMap === dayEnv)) {
+        object.material.envMap = environment;
+      }
+    });
     if (!city) return;
     city.trafficGroup.visible = effects.traffic !== false;
     city.peopleGroup.visible = effects.people !== false;
     if (city.sky) city.sky.group.visible = effects.atmosphere !== false;
-    for (const g of city.glints) g.visible = effects.reflections !== false && quality.streaks;
+    for (const g of city.glints) g.visible = !daylight && effects.reflections !== false && quality.streaks;
+  }
+
+  function setDaylight(enabled) {
+    if (daylight === enabled) return;
+    if (enabled && !dayEnv) dayEnv = createSkyEnvironment(renderer, true);
+    daylight = enabled;
+    dayUniform.value = enabled ? 1 : 0;
+    const colors = sky.material.uniforms;
+    colors.uTop.value.set(enabled ? '#537ec0' : SKY_TOP);
+    colors.uMid.value.set(enabled ? '#91b5da' : SKY_MID);
+    colors.uHorizon.value.set(enabled ? '#c5d6e2' : HORIZON);
+    scene.fog.color.copy(colors.uHorizon.value);
+    waterMaterial.uniforms.uSky.value.copy(colors.uHorizon.value);
+    waterMaterial.uniforms.uDeep.value.set(enabled ? '#265b66' : '#132638');
+    waterMaterial.uniforms.uMoonDir.value.copy(enabled ? SUN_DIR : MOON_DIR);
+    skyLight.color.set(enabled ? '#d9ecff' : '#9bafdf');
+    skyLight.groundColor.set(enabled ? '#827461' : '#3b302e');
+    skyLight.intensity = enabled ? 1.6 : 0.62;
+    moon.color.set(enabled ? '#fff0cf' : '#b9caff');
+    moon.intensity = enabled ? 2.4 : 0.85;
+    cityGlow.intensity = enabled ? 0.04 : 0.12;
+    cityLighting.uniforms.uCityLightGain.value.x = enabled ? 0.18 : 8.4;
+    uniforms.uWindow.value = enabled ? 0.035 : 1.2;
+    lampMaterial.color.set(LAMP_COLOR).multiplyScalar(enabled ? 0.62 : 1.7);
+    porchMaterial.color.set('#ffd79a').multiplyScalar(enabled ? 0.43 : 1.5);
+    houseWindowMaterial.color.set(enabled ? '#677080' : '#ffffff');
+    grade.uGrade.value = enabled ? 0.3 : 1;
+    grade.uVignette.value = enabled ? 0.07 : 0.19;
+    if (city) fitShadowToCity(city.center, city.radius, city.bounds.maxHeight);
+    shadowFrames = 3;
+    applyEffects();
   }
 
   function showConnections(source, targets = []) {
@@ -3187,17 +3243,28 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   }
 
 
-  const manualView = () => exploration === 'walk' || exploration === 'fly';
   window.addEventListener('keydown', event => {
-    if (!manualView() || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!driveView() || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
       event.target.closest?.('input, textarea, select, [contenteditable]')) return;
-    const direction = explorationKeys[event.key.toLowerCase()];
-    if (!direction) return;
-    movement.add(direction);
+    const key = event.key.toLowerCase();
+    if (key === 'r') {
+      event.preventDefault();
+      if (!event.repeat) resetDriver();
+      return;
+    }
+    if (!Object.hasOwn(drivingKeys, key) || (key === ' ' && event.target.closest?.('button, a'))) return;
+    heldKeys.add(key);
     event.preventDefault();
   });
-  window.addEventListener('keyup', event => movement.delete(explorationKeys[event.key.toLowerCase()]));
-  window.addEventListener('blur', () => { movement.clear(); drag = null; });
+  window.addEventListener('keyup', event => heldKeys.delete(event.key.toLowerCase()));
+  function clearDriveInput() {
+    heldKeys.clear();
+    driveControls.clear();
+  }
+  window.addEventListener('blur', clearDriveInput);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearDriveInput();
+  });
 
   // --- Picking & highlighting -------------------------------------------------------
 
@@ -3308,29 +3375,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     onHover?.(null, 0, 0);
   });
   canvas.addEventListener('pointerdown', (event) => {
-    if (manualView() && event.isPrimary && event.button === 0) {
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
-      canvas.setPointerCapture(event.pointerId);
-      return;
-    }
+    if (driveView()) return;
     pointer.down = { x: event.clientX, y: event.clientY, t: performance.now() };
     if (event.pointerType !== 'mouse') {
       setHover(null);
       onHover?.(null, 0, 0);
     }
   });
-  canvas.addEventListener('pointermove', event => {
-    if (drag?.id !== event.pointerId) return;
-    yaw -= (event.clientX - drag.x) * 0.003;
-    pitch = THREE.MathUtils.clamp(pitch + (event.clientY - drag.y) * 0.003, -1.42, 1.42);
-    drag.x = event.clientX;
-    drag.y = event.clientY;
-  });
-  canvas.addEventListener('lostpointercapture', event => {
-    if (drag?.id === event.pointerId) drag = null;
-  });
   canvas.addEventListener('pointerup', (event) => {
-    if (manualView()) return;
+    if (driveView()) return;
     const down = pointer.down;
     pointer.down = null;
     if (!down || !interactive) return;
@@ -3342,7 +3395,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     onSelect?.(i);
   });
   canvas.addEventListener('dblclick', (event) => {
-    if (!interactive || manualView()) return;
+    if (!interactive || driveView()) return;
     setNdcFromEvent(event);
     const i = pick(pointer.ndc);
     if (i != null) flyTo(buildingView(i), 1.2);
@@ -3571,7 +3624,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Raycasting thousands of instances is the costliest per-frame job, so
     // cap it at ~30 checks a second however fast the mouse moves.
-    if (!manualView() && pointer.dirty && pointer.inside && !pointer.down && pointer.type === 'mouse' && now - lastPick > 0.033) {
+    if (!driveView() && pointer.dirty && pointer.inside && !pointer.down && pointer.type === 'mouse' && now - lastPick > 0.033) {
       pointer.dirty = false;
       lastPick = now;
       const i = pick(pointer.ndc);
@@ -3579,7 +3632,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       onHover?.(i, pointer.clientX, pointer.clientY);
     }
 
-    if (frameCount % 4 === 0) declutterLabels(viewWidth, viewHeight);
+    if (!driveView() && frameCount % 4 === 0) declutterLabels(viewWidth, viewHeight);
     // Models that load late bring their own materials: let them see the light map.
     if (frameCount % 120 === 0) cityLighting.patchTree(scene);
 
@@ -3630,8 +3683,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     setExploration: changeExploration,
     onExplorationChange(callback) { modeChanged = callback; },
     explorationMode: () => exploration,
-    setMoveSpeed(value) { speed = THREE.MathUtils.clamp(value, 0.5, 2); },
-    moveDirection(direction, pressed) { if (pressed) movement.add(direction); else movement.delete(direction); },
+    driveControl(source, action, pressed) {
+      if (pressed && driveView()) driveControls.set(source, action);
+      else driveControls.delete(source);
+    },
+    resetDriver,
+    onDriveSpeed(callback) { updateSpeed = callback; },
     frameCity(animated = true) {
       if (!city) return;
       clearFolderLabel();
@@ -3680,15 +3737,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     isAutoRotating: () => autoRotate,
     setLabelsVisible(value) {
       labelsWanted = value;
-      labelRenderer.domElement.classList.toggle('is-off', !value);
+      labelRenderer.domElement.classList.toggle('is-off', !value || driveView());
     },
     areLabelsVisible: () => labelsWanted,
     showConnections,
     setEffects(value) { effects = value; applyEffects(); },
+    setDaylight,
     viewLink() {
       const v = currentView();
-      const values = manualView() ? [...camera.position, yaw, pitch] : [...v.target, v.radius, v.polar, v.azimuth];
-      return (manualView() ? 'f,' : '') + values.map(n => n.toFixed(3)).join(',');
+      return [...v.target, v.radius, v.polar, v.azimuth].map(n => n.toFixed(3)).join(',');
     },
     restoreView(raw) {
       if (!city || !raw || raw.length > 140) return false;
@@ -3700,16 +3757,18 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           coords.some(v => !Number.isFinite(v) || Math.abs(v) > 100000)) return false;
       const [x, y, z, a, b, c] = coords;
       if (free) {
-        changeExploration('fly');
-        const margin = DISTRICT_GAP * 2;
+        // Older links stored a free camera. Preserve the location and
+        // heading in Orbit now that Free flight is no longer a mode.
+        changeExploration('orbit');
         const { bounds } = city;
-        camera.position.set(THREE.MathUtils.clamp(x, bounds.minX - margin, bounds.maxX + margin),
-          THREE.MathUtils.clamp(y, 1.8, bounds.maxHeight + city.radius * 4 + 100),
-          THREE.MathUtils.clamp(z, bounds.minZ - margin, bounds.maxZ + margin));
-        yaw = a;
-        pitch = THREE.MathUtils.clamp(b, -1.42, 1.42);
-        resolveCameraCollision();
-        exploreFrame(0, clock.getElapsedTime());
+        const margin = DISTRICT_GAP * 2;
+        const pitch = THREE.MathUtils.clamp(b, -1.42, -0.14);
+        const target = new THREE.Vector3(
+          THREE.MathUtils.clamp(x + Math.sin(a) * 9, bounds.minX - margin, bounds.maxX + margin),
+          THREE.MathUtils.clamp(y + Math.sin(pitch) * 9, 0, bounds.maxHeight + SLAB_HEIGHT),
+          THREE.MathUtils.clamp(z + Math.cos(a) * 9, bounds.minZ - margin, bounds.maxZ + margin)
+        );
+        flyTo({ target, radius: 9, polar: Math.PI / 2 + pitch, azimuth: a + Math.PI }, 0);
       } else {
         changeExploration('orbit');
         flyTo({ target: new THREE.Vector3(x,y,z), radius: THREE.MathUtils.clamp(a, 6, controls.maxDistance),
@@ -4063,7 +4122,7 @@ function createBuildingMaterials(uniforms) {
 
           vec3 skyGlint = vec3(0.018, 0.038, 0.08) * (0.33 + grazing + 0.5 * smoothstep(0.0, 40.0, vCityPos.y));
           cityGlow += skyGlint * cityGloss * (1.0 - lit * detail) * dimK;
-          cityGlow += mix(wall * 1.6, tint, 0.33 + 0.67 * detail) * glow * uWindow * dimK;
+          cityGlow += mix(wall * 1.6, tint, 0.33 + 0.67 * detail) * glow * 1.2 * dimK;
           cityGlow += wall * dimK * mix(0.115, 0.028, detail);
 
           // The ground floor: a darker stone base, and on most blocks a lit
@@ -4120,7 +4179,7 @@ function createBuildingMaterials(uniforms) {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += cityGlow;`
+        totalEmissiveRadiance += cityGlow * min(1.0, uWindow / 1.2);`
       );
   };
   material.customProgramCacheKey = () => 'codecity-building-v10';

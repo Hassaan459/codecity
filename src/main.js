@@ -300,6 +300,7 @@ function enterExplore(data, layout, { preserveFileView = false, total = layout.b
 
   setMode('explore');
   els.input.value = data.fullName;
+  driveStatus.textContent = '';
   document.title = `${data.fullName} as a city | CodeCity`;
 
   repoShown = true;
@@ -829,7 +830,12 @@ els.btnShot.addEventListener('click', () => saveImage(false));
 const cameraPanel = $('explore-tools');
 const cameraToggle = $('btn-explore');
 const cameraMode = $('explore-mode');
-const moveTools = $('move-tools');
+const driveHUD = $('drive-hud');
+const driveStart = $('start-drive');
+const driveStatus = $('drive-status');
+const driveSpeed = $('drive-speed');
+const driveGear = $('drive-gear');
+let driveReturn = driveStart;
 const exitExploration = $('exit-exploration');
 const cameraStatus = $('camera-status');
 
@@ -851,11 +857,17 @@ cameraToggle.addEventListener('click', () => {
 city?.onExplorationChange(mode => {
   if (mode !== 'tour') stopRecording();
   cameraMode.value = mode;
-  moveTools.hidden = !['walk', 'fly'].includes(mode);
-  exitExploration.hidden = mode === 'orbit';
-  $('fly-instructions').hidden = mode !== 'fly';
-  for (const direction of ['up', 'down']) {
-    moveTools.querySelector(`[data-move="${direction}"]`).hidden = mode !== 'fly';
+  const driving = mode === 'drive';
+  const wasDriving = !driveHUD.hidden;
+  document.body.classList.toggle('is-driving', driving);
+  driveHUD.hidden = !driving;
+  exploreRegions.forEach(region => { region.inert = state.mode !== 'explore' || driving || !restoreView.hidden; });
+  exitExploration.hidden = mode !== 'tour';
+  if (driving) {
+    setCameraOpen(false);
+    driveHUD.focus({ preventScroll: true });
+  } else if (wasDriving && state.mode === 'explore') {
+    driveReturn.focus({ preventScroll: true });
   }
   cameraStatus.textContent = mode === 'tour' ? 'City tour in progress. Escape returns to orbit.' : '';
   if (mode !== 'orbit') {
@@ -866,14 +878,24 @@ city?.onExplorationChange(mode => {
     document.querySelector('.file-view').open = false;
   }
 });
-cameraMode.addEventListener('change', () => {
-  if (!city?.setExploration(cameraMode.value)) {
-    const requested = cameraMode.value;
+function startDrive(trigger, status) {
+  driveReturn = trigger;
+  status.textContent = '';
+  if (!city?.setExploration('drive')) {
     cameraMode.value = city?.explorationMode() || 'orbit';
-    cameraStatus.textContent = requested === 'tour'
-      ? 'The tour needs motion. Reduced motion is enabled on this device.'
-      : 'A clear street entrance could not be found for this city.';
-  } else if (!exitExploration.hidden) {
+    status.textContent = 'This city has no clear stretch of road for the car. Try another repository.';
+  }
+}
+
+driveStart.addEventListener('click', () => startDrive(driveStart, driveStatus));
+cameraMode.addEventListener('change', () => {
+  const requested = cameraMode.value;
+  if (requested === 'drive') {
+    startDrive(cameraToggle, cameraStatus);
+  } else if (!city?.setExploration(requested)) {
+    cameraMode.value = city?.explorationMode() || 'orbit';
+    cameraStatus.textContent = 'The tour needs motion. Reduced motion is enabled on this device.';
+  } else if (requested === 'tour') {
     exitExploration.focus();
   }
 });
@@ -881,26 +903,72 @@ exitExploration.addEventListener('click', () => {
   city.setExploration('orbit');
   cameraMode.focus();
 });
-$('move-speed').addEventListener('change', event => {
-  city?.setMoveSpeed(Number(event.target.value));
-  exitExploration.focus();
+$('exit-drive').addEventListener('click', () => city.setExploration('orbit'));
+$('reset-car').addEventListener('click', () => {
+  city.resetDriver();
+  driveHUD.focus({ preventScroll: true });
 });
-for (const button of moveTools.querySelectorAll('[data-move]')) {
-  const direction = button.dataset.move;
+city?.onDriveSpeed((speed, reversing) => {
+  driveSpeed.textContent = speed;
+  const letter = reversing ? 'R' : 'D';
+  if (driveGear.textContent !== letter) {
+    driveGear.textContent = letter;
+    driveGear.setAttribute('aria-label', reversing ? 'Reverse' : 'Forward');
+  }
+});
+
+for (const button of driveHUD.querySelectorAll('[data-drive-control]')) {
+  const direction = button.dataset.driveControl;
+  const update = (source, pressed) => city?.driveControl(source, direction, pressed);
   button.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
     button.setPointerCapture(event.pointerId);
-    city?.moveDirection(direction, true);
+    update(event.pointerId, true);
+    button.classList.add('is-held');
   });
-  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
-    button.addEventListener(type, () => city?.moveDirection(direction, false));
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    button.addEventListener(type, event => {
+      update(event.pointerId, false);
+      button.classList.remove('is-held');
+    });
   }
   for (const [type, pressed] of [['keydown', true], ['keyup', false]]) {
     button.addEventListener(type, event => {
       if (![' ', 'Enter'].includes(event.key)) return;
       event.preventDefault();
-      city?.moveDirection(direction, pressed);
+      update(direction, pressed);
+      button.classList.toggle('is-held', pressed);
     });
   }
+  button.addEventListener('blur', () => {
+    update(direction, false);
+    button.classList.remove('is-held');
+  });
+}
+
+const skyButtons = [...document.querySelectorAll('[data-sky-toggle]')];
+let dayPreview = false;
+try { dayPreview = localStorage.getItem('codecity.sky') === 'day'; }
+catch { /* The preview still works without storage. */ }
+
+function showSky() {
+  city?.setDaylight(dayPreview);
+  document.body.classList.toggle('is-daylight', dayPreview);
+  for (const button of skyButtons) {
+    button.disabled = !city;
+    button.setAttribute('aria-pressed', String(dayPreview));
+  }
+}
+showSky();
+for (const button of skyButtons) {
+  button.addEventListener('click', event => {
+    dayPreview = !dayPreview;
+    showSky();
+    if (event.detail && driveHUD.contains(button)) driveHUD.focus({ preventScroll: true });
+    try { localStorage.setItem('codecity.sky', dayPreview ? 'day' : 'night'); }
+    catch { /* Keep the selected sky for this visit. */ }
+  });
 }
 
 // --- Display controls ---------------------------------------------------------------------
@@ -1022,6 +1090,10 @@ window.addEventListener('popstate', () => {
 
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented) return;
+  if (!driveHUD.hidden) {
+    if (event.key === 'Escape') city.setExploration('orbit');
+    return;
+  }
   if (event.key === 'Escape' && !viewPanel.hidden) {
     closeView();
     return;
@@ -1072,6 +1144,7 @@ const toolsPanel = $('city-tools');
 const historyPicker = $('snapshot');
 const historyStatus = $('history-status');
 const exportStatus = $('export-status');
+const shareStatus = $('share-status');
 const videoButton = $('tour-video');
 const settings = [...$('scene-settings').querySelectorAll('input')];
 let preferences = {};
@@ -1088,6 +1161,7 @@ let toolsTrigger = toolsToggle;
 function setToolsOpen(open, trigger = toolsTrigger) {
   toolsTrigger = trigger;
   toolsPanel.hidden = !open;
+  document.body.classList.toggle('has-city-tools', open);
   toolsToggle.setAttribute('aria-expanded', String(open));
   videoToggle.setAttribute('aria-expanded', String(open));
   if (open) {
@@ -1095,7 +1169,9 @@ function setToolsOpen(open, trigger = toolsTrigger) {
     setGraphicsOpen(false);
     setViewOpen(false);
     if (trigger === videoToggle) {
-      (videoButton.disabled ? exportStatus : videoButton).focus();
+      const target = videoButton.disabled ? exportStatus : videoButton;
+      $('media-tools').scrollIntoView({ block: 'start' });
+      target.focus({ preventScroll: true });
     } else {
       toolsPanel.scrollTop = 0;
       $('close-tools').focus();
@@ -1189,6 +1265,7 @@ function resetExtras() {
   historyStatus.textContent = '';
   $('manual-link').hidden = true;
   exportStatus.textContent = videoAvailability();
+  shareStatus.textContent = '';
 }
 
 async function changeSnapshot(value) {
@@ -1239,6 +1316,7 @@ function makeLink(file) {
   const url = new URL(location.pathname, location.origin);
   const { data, layout } = state.current;
   url.searchParams.set('repo', data.fullName);
+  url.searchParams.set('sky', dayPreview ? 'day' : 'night');
   if (data.revision) url.searchParams.set('rev', data.revision);
   if ($('source-only').checked) url.searchParams.set('source', '1');
   for (const option of $('file-excludes').querySelectorAll(':checked')) url.searchParams.append('hide', option.value);
@@ -1252,13 +1330,13 @@ async function copyLink(file) {
   $('manual-link').hidden = true;
   try {
     await navigator.clipboard.writeText(link);
-    exportStatus.textContent = file ? 'File link copied.' : 'View link copied.';
+    shareStatus.textContent = file ? 'File link copied.' : 'View link copied.';
   } catch {
     const field = $('manual-link');
     field.hidden = false;
     field.value = link;
     field.select();
-    exportStatus.textContent = 'Copy the selected link.';
+    shareStatus.textContent = 'Copy the selected link.';
   }
 }
 
@@ -1266,6 +1344,11 @@ $('copy-view').addEventListener('click', () => copyLink(false));
 $('copy-file').addEventListener('click', () => copyLink(true));
 
 async function followLink(params, id) {
+  const sky = params.get('sky');
+  if (sky === 'day' || sky === 'night') {
+    dayPreview = sky === 'day';
+    showSky();
+  }
   const revision = params.get('rev');
   if (revision) {
     if (!/^[a-f0-9]{40}$/.test(revision)) return showError('Invalid snapshot link. Showing the current branch.');
