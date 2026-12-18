@@ -108,6 +108,10 @@ export function createTraffic(graph, signals, rand, { count, types }) {
   const lengths = usable.map((i) => edges[i].len);
   const totalLen = lengths.reduce((a, b) => a + b, 0);
   const cars = [];
+  const lanes = new Map();
+  const keyOf = (edge, dir, lane) => edge * 4 + (dir > 0 ? 0 : 2) + lane;
+  const laneKey = (car) => keyOf(car.edge, car.dir, car.lane);
+  const occupied = new Map();
   for (let k = 0; k < count; k++) {
     let r = rand() * totalLen;
     let edge = usable[0];
@@ -126,13 +130,22 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     const s1 = e.len - clearAt(edge, to);
     const type = pickType();
     const cruise = (e.kind === 'local' ? 9 : 13) + rand() * 4;
-    cars.push({
+    const lane = Math.floor(rand() * lanesOf[edge].length);
+    const length = types[type].length;
+    const room = s1 - s0 - length - STOP_LINE;
+    const s = s0 + length / 2 + rand() * room;
+    if (room < 0) continue;
+    const key = keyOf(edge, dir, lane);
+    if (!lanes.has(key)) lanes.set(key, []);
+    const queue = lanes.get(key);
+    if (queue.some(other => Math.abs(other.s - s) < (length + other.length) / 2 + STOP_GAP)) continue;
+    const car = {
       type,
-      length: types[type].length,
+      length,
       edge,
       dir,
-      lane: Math.floor(rand() * lanesOf[edge].length),
-      s: s0 + rand() * Math.max(0, s1 - s0),
+      lane,
+      s,
       speed: cruise * 0.5,
       cruise: type === types.length - 1 ? cruise * 0.8 : cruise,
       turn: null,
@@ -140,8 +153,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
       z: 0,
       y: ROAD_Y,
       heading: 0,
-    });
+    };
+    cars.push(car);
+    queue.push(car);
   }
+  if (!cars.length) return null;
 
   const dirOf = (e, dir) => [e.dx * dir, e.dz * dir];
 
@@ -170,7 +186,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
   }
 
   /** Picks the way on at the node ahead and builds the curve round the corner. */
-  function startTurn(car) {
+  function planTurn(car) {
     const e = edges[car.edge];
     const node = car.dir > 0 ? e.b : e.a;
     const n = nodes[node];
@@ -215,7 +231,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     const offOut = laneOffset(next, nextLane);
     const clIn = clearAt(car.edge, node);
     const clOut = clearAt(next, node);
-    const p0 = [car.x, car.z];
+    const p0 = [n.x - ux * clIn - uz * offIn, n.z - uz * clIn + ux * offIn];
     const p1 = [n.x + vx * clOut - vz * offOut, n.z + vz * clOut + vx * offOut];
     // Control point: where the incoming and outgoing lanes would cross.
     let c;
@@ -232,14 +248,12 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     }
     const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     const len = (Math.hypot(c[0] - p0[0], c[1] - p0[1]) + Math.hypot(p1[0] - c[0], p1[1] - c[1]) + chord) / 2;
-    car.turn = { p0, c, p1, u: 0, len: Math.max(len, 0.5), next, nextDir, nextLane, clOut };
+    return { node, p0, c, p1, u: 0, len: Math.max(len, 0.5), next, nextDir, nextLane, clOut };
   }
 
   // Cars grouped by the lane they're on, front first, to find who's ahead.
-  const laneKey = (car) => car.edge * 4 + (car.dir > 0 ? 0 : 2) + car.lane;
-
   function step(delta, now) {
-    const lanes = new Map();
+    for (const queue of lanes.values()) queue.length = 0;
     for (const car of cars) {
       if (car.turn) continue;
       const key = laneKey(car);
@@ -256,31 +270,55 @@ export function createTraffic(graph, signals, rand, { count, types }) {
         let target = car.cruise;
 
         // Keep a safe gap behind the car in front.
+        let limit = end;
         const leader = list[idx - 1];
         if (leader) {
-          const gap = leader.s - car.s - (leader.length + car.length) / 2 - STOP_GAP;
-          target = Math.min(target, Math.max(0, gap) * 2);
+          limit = Math.min(limit, leader.s - (leader.length + car.length) / 2 - STOP_GAP);
         }
-        // Stop at the line on red (and on amber unless too close to stop).
+        // Reserve a junction before crossing the stop bar. Once committed,
+        // finish crossing even if the light changes under the car.
         const n = nodes[node];
-        if (n.signal >= 0 && signals[n.signal]) {
-          const [ux, uz] = dirOf(e, car.dir);
-          const state = signalState(signals[n.signal], ux, uz, now);
-          const toLine = end - STOP_LINE - car.length / 2 - car.s;
-          if (state === 'red' || (state === 'amber' && toLine > 2.5)) {
-            if (toLine > -0.2) target = Math.min(target, Math.max(0, toLine) * 1.8);
+        const line = end - STOP_LINE - car.length / 2;
+        const distance = line - car.s;
+        const braking = car.speed * car.speed / (2 * BRAKE);
+        if (occupied.get(node) !== car && distance <= braking + 4) {
+          const signal = signals[n.signal];
+          const state = signal ? signalState(signal, e.dx, e.dz, now) : 'green';
+          let wait = leader || occupied.has(node) || state === 'red' ||
+            (state === 'amber' && distance >= braking);
+          if (!wait) {
+            car.route ??= planTurn(car);
+            const route = car.route;
+            const exit = lanes.get(keyOf(route.next, route.nextDir, route.nextLane));
+            const tail = exit?.[exit.length - 1];
+            wait = tail && tail.s - route.clOut < (tail.length + car.length) / 2 + STOP_GAP;
+            if (!wait) {
+              occupied.set(node, car);
+              car.blocked = 0;
+            } else {
+              // Reconsider a backed-up exit so a ring of short links cannot
+              // leave every driver waiting indefinitely for the next one.
+              car.blocked = (car.blocked || 0) + delta;
+              if (car.blocked >= 1.5 && n.edges.length > 2) {
+                car.route = null;
+                car.blocked = 0;
+              }
+            }
           }
+          if (wait) limit = Math.min(limit, line);
         }
+        const gap = Math.max(0, limit - car.s);
+        if (limit < end) target = Math.min(target, gap * 2, Math.sqrt(2 * BRAKE * gap));
         // Ease off before a corner.
         target = Math.min(target, 5 + Math.max(0, end - car.s) * 1.2);
 
         const dv = target - car.speed;
         car.speed = Math.max(0, car.speed + Math.max(-BRAKE * delta, Math.min(ACCEL * delta, dv)));
-        car.s += car.speed * delta;
+        car.s += Math.min(gap, car.speed * delta);
         if (car.s >= end) {
           car.s = end;
-          pose(car);
-          startTurn(car);
+          car.turn = car.route;
+          car.route = null;
         }
       });
     }
@@ -292,6 +330,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
         car.turn.u += (turnSpeed * delta) / car.turn.len;
         if (car.turn.u >= 1) {
           const { next, nextDir, nextLane, clOut } = car.turn;
+          occupied.delete(car.turn.node);
           car.turn = null;
           car.edge = next;
           car.dir = nextDir;

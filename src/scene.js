@@ -460,7 +460,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         if (uDetail > 0.5) {
           waves += 0.5 * (texture2D(uNoise, p.yx * vec2(0.085, 0.024) + t * 0.011).gb - 0.5);
         }
-        vec3 n = normalize(vec3(waves.x * 0.33, 1.0, waves.y * 0.46 + ripple * 0.045 * detail));
+        vec3 n = normalize(vec3(waves.x * (0.18 + 0.15 * detail), 1.0, waves.y * (0.27 + 0.19 * detail) + ripple * 0.045 * detail));
         vec3 reflected = reflect(-view, n);
         float fres = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 3.0);
         vec3 c = mix(uDeep, uSky * 0.9, clamp(fres + 0.09 + waves.y * 0.21, 0.0, 1.0));
@@ -1210,7 +1210,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       for (let i = 0; i < count; i++) {
         const x = p.x + margin + rand() * (p.width - margin * 2);
         const z = p.y + margin + rand() * (p.depth - margin * 2);
-        if (offPath(x, z)) trees.add(x, PARK_HEIGHT, z, 0.65 + rand() * 0.75, rand);
+        if (offPath(x, z)) {
+          // Lower trees near the perimeter to keep sight lines into the park.
+          const inset = Math.min(x - p.x, p.x + p.width - x, z - p.y, p.y + p.depth - z);
+          trees.add(x, PARK_HEIGHT, z, 0.52 + Math.min(1, inset / 6) * (0.26 + rand() * 0.8), rand);
+        }
       }
     }
     addSlabs(paths, pathMaterial);
@@ -1318,6 +1322,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     water.frustumCulled = false;
     cityGroup.add(water);
 
+    // Stone coping piers articulate the waterline along both banks.
+    const coping = [];
+    for (let i = 0; i < samples.length; i += 3) {
+      const s = samples[i];
+      if (bridge && Math.abs(s.a - (axis === 'x' ? bridge.z1 : bridge.x1)) < bridge.width / 2 + 1) continue;
+      for (const c of [s.near, s.far]) {
+        const [x, z] = at(c, s.a);
+        coping.push(boxMatrix(x, 0, z, 1.32, 0.82, 1.32));
+      }
+    }
+    addInstanced(unitBox(), kerbMaterial, coping);
     // Low stone embankment walls following each bank.
     for (const key of ['near', 'far']) {
       const wall = [];
@@ -1402,6 +1417,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addSlabs([deckBox(0, bridge.width, bridge.deck - 0.6, 0.6)], bridgeMaterial, { castShadow: true });
     addSlabs([deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)], stoneMaterial, { castShadow: true });
 
+    // Inset running lights follow both rails over the water.
+    const reflectors = [];
+    for (let c = lo + 2; c < hi; c += 5) {
+      for (const side of [-1, 1]) {
+        const [x, z] = at(c, alongCentre + side * (bridge.width / 2 - 0.15));
+        const [w, d] = size(0.48, 0.2);
+        reflectors.push(boxMatrix(x, bridge.deck + 0.7, z, w, 0.09, d));
+      }
+    }
+    addInstanced(unitBox(), lampMaterial, reflectors);
     // Piers under the deck, and two towers carrying the suspension cables.
     const pierCount = Math.max(2, Math.round(width / 16));
     const piers = [];
@@ -1586,7 +1611,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       // Front door, step and porch light; path to the pavement.
       doorX ??= bodyX + (g ? -g : rand() < 0.5 ? -1 : 1) * h.w * 0.18;
-      put(P.drive, doorX, 0, front + h.setback / 2 + 0.9, 0.8, 0.24, h.setback + 0.4);
+      const pathLength = Math.max(0.4, h.d / 2 + h.setback + 0.32 - front);
+      put(P.drive, doorX, 0, front + pathLength / 2, 0.8, 0.24, pathLength);
+      if (h.setback > 2.5 && h.lit > 0.55) {
+        const side = g ? -g : Math.sign(doorX) || 1;
+        const postX = doorX + side * 0.67;
+        if (Math.abs(postX) < h.lotW / 2 - 0.3) {
+          put(P.frame, postX, 0.16, front + h.setback - 0.55, 0.13, 0.5, 0.13);
+          put(P.porch, postX, 0.66, front + h.setback - 0.55, 0.16, 0.12, 0.16);
+        }
+      }
       if (!modelled) {
       put(P.door, doorX, 0.12, front + 0.03, 0.58, 1.05, 0.06);
       put(P.drive, doorX, 0, front + 0.45, 1.1, 0.34, 0.8);
@@ -1677,10 +1711,28 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const to = bridgeAt + side * (260 + rand() * 300);
       boats.push({ from: Math.min(from, to), to: Math.max(from, to), a: 0, lane: 0.3 + rand() * 0.4, v: (3 + rand() * 3) * (rand() < 0.5 ? 1 : -1), phase: rand() * 10 });
       const b = boats[boats.length - 1];
+      // Keep opposing traffic on separate sides of the channel.
+      b.lane = (b.v > 0 ? 0.28 : 0.72) + (b.lane - 0.5) * 0.35;
       b.a = b.from + rand() * (b.to - b.from);
     }
+    const channel = (a, lane) => {
+      const banks = mid(a);
+      let c = banks.near + (banks.far - banks.near) * lane;
+      for (const island of river.islands || []) {
+        const distance = Math.abs(a - island.a);
+        const half = island.len * 0.62 + 3;
+        if (distance >= half + 18) continue;
+        const bank = lane < 0.5 ? banks.near : banks.far;
+        const rim = island.c + Math.sign(bank - island.c) * island.wid * 0.62;
+        const weight = 1 - THREE.MathUtils.smoothstep(distance, half, half + 18);
+        c = THREE.MathUtils.lerp(c, (bank + rim) / 2, weight);
+      }
+      return c;
+    };
     const model = createBoatModel();
     const blank = boats.map(() => new THREE.Matrix4());
+    const roll = new THREE.Quaternion();
+    const forward = new THREE.Vector3(1, 0, 0);
     const hulls = addInstanced(model.hull, boatMaterial, blank, { colors: boats.map(() => new THREE.Color(rand() < 0.6 ? '#e8e6df' : '#2d3a52')), parent });
     const lights = addInstanced(model.windows, houseWindowMaterial, blank, { colors: boats.map(() => WINDOW_LIT[0]), parent });
     for (const m of [hulls, lights]) {
@@ -1692,10 +1744,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         b.a += b.v * delta;
         if (b.a > b.to) b.a = b.from;
         if (b.a < b.from) b.a = b.to;
-        const banks = mid(b.a);
-        const ahead = mid(b.a + Math.sign(b.v) * 4);
-        const c = banks.near + (banks.far - banks.near) * b.lane;
-        const c2 = ahead.near + (ahead.far - ahead.near) * b.lane;
+        const c = channel(b.a, b.lane);
+        const c2 = channel(b.a + Math.sign(b.v) * 4, b.lane);
         const [x, z] = axis === 'x' ? [c, b.a] : [b.a, c];
         const [x2, z2] = axis === 'x' ? [c2, b.a + Math.sign(b.v) * 4] : [b.a + Math.sign(b.v) * 4, c2];
         // Slip in and out of view at the ends of the run.
@@ -1703,7 +1753,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const sc = smooth(THREE.MathUtils.clamp(edge / 12, 0, 1));
         tmpMatrix.compose(
           tmpVec.set(x, WATER_LEVEL - 0.25 + Math.sin(now * 1.3 + b.phase) * 0.05, z),
-          tmpQuat.setFromAxisAngle(Y_AXIS, Math.atan2(-(z2 - z), x2 - x)),
+          tmpQuat.setFromAxisAngle(Y_AXIS, Math.atan2(-(z2 - z), x2 - x))
+            .multiply(roll.setFromAxisAngle(forward, 0.043 * Math.sin(now * 1.6 + b.phase))),
           tmpScale.set(sc, sc, sc)
         );
         hulls.setMatrixAt(i, tmpMatrix);
@@ -1759,10 +1810,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       mergeGeometries([
         new THREE.BoxGeometry(2.4, 1.1, 1.2),
         new THREE.BoxGeometry(2.6, 0.3, 0.3).translate(-2.2, 0.2, 0),
-        new THREE.BoxGeometry(5, 0.05, 0.3).translate(0, 0.75, 0),
+        new THREE.CylinderGeometry(0.07, 0.07, 0.28, 6).translate(0, 0.65, 0),
       ]),
       heliMaterial
     );
+    const rotor = new THREE.Mesh(new THREE.BoxGeometry(5, 0.05, 0.18), heliMaterial);
+    rotor.position.y = 0.8;
+    heli.add(rotor);
     const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 1, 1, 28, 1, true).translate(0, -0.5, 0), searchlightMaterial);
     const pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), searchPoolMaterial);
     group.add(heli, cone, pool);
@@ -1787,7 +1841,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         if (plane.t > travel) launch(plane, false);
         pos.copy(plane.from).addScaledVector(plane.dir, plane.t);
         wing.set(-plane.dir.z, 0, plane.dir.x).multiplyScalar(1.8);
-        const strobe = (now + plane.phase) % 1.3 < 0.08;
+        pos.y += plane.t * 0.026;
+        const pulse = (now + plane.phase) % 1.6;
+        const strobe = pulse < 0.08 || (pulse > 0.2 && pulse < 0.28);
         setLight(i * 3, pos, strobe ? white : off);
         setLight(i * 3 + 1, pos.clone().sub(wing), red);
         setLight(i * 3 + 2, pos.clone().add(wing), green);
@@ -1797,7 +1853,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const a = heliState.angle;
       pos.set(downtown.x + Math.cos(a) * orbit, heliAltitude + Math.sin(now * 0.5) * 1.5, downtown.z + Math.sin(a) * orbit);
       heli.position.copy(pos);
-      heli.rotation.set(0, -a - Math.PI / 2, 0.06); // nose along the direction of travel
+      // Bank inward, with the nose tangent to the orbit.
+      heli.rotation.set(-Math.atan(11 * 11 / (orbit * 9.81)), -a - Math.PI / 2, -0.045, 'YXZ');
+      rotor.rotation.y = now * 23;
       setLight(planeCount * 3, pos.clone().add(new THREE.Vector3(0, -0.7, 0)), (now * 1.25) % 1 < 0.12 ? red : off);
       setLight(planeCount * 3 + 1, pos.clone().add(new THREE.Vector3(0, 0.8, 0)), off);
 
@@ -1806,7 +1864,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       target.set(downtown.x + Math.cos(sweep) * orbit * 0.55, 0, downtown.z + Math.sin(sweep) * orbit * 0.55);
       const beam = target.clone().sub(pos);
       const beamLength = beam.length();
-      const spread = beamLength * 0.16;
+      const spread = Math.min(12, beamLength * 0.115);
       cone.position.copy(pos);
       cone.quaternion.setFromUnitVectors(up, beam.normalize().negate());
       cone.scale.set(spread, beamLength, spread);
@@ -1841,6 +1899,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const surface = [];
     const roadUV = [];
     const walks = [];
+    const pavements = [];
     const quad = (list, ax, az, bx, bz, half, y) => {
       const nx = -(bz - az);
       const nz = bx - ax;
@@ -1863,7 +1922,19 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.1);
       // Across (-1..1) and along (0..1), in quad vertex order.
       roadUV.push(-1, 0, 1, 1, -1, 1, -1, 0, 1, 0, 1, 1);
-      // Suburban pavements; city blocks bring their own.
+      // Continuous kerbs even where a river or park replaces a city block.
+      if (inCore(mx, mz)) {
+        const start = clearAt(e, e.a);
+        const end = e.len - clearAt(e, e.b);
+        const t = (start + end) / 2;
+        for (const side of [-1, 1]) {
+          const offset = side * (e.width - SIDEWALK) / 2;
+          pavements.push(placeMatrix(e.x1 + e.dx * t - e.dz * offset, 0,
+            e.z1 + e.dz * t + e.dx * offset, end - start, SLAB_HEIGHT - 0.015,
+            SIDEWALK, headingOf(e.dx, e.dz)));
+        }
+      }
+      // Suburban pavements sit beyond the road rather than inside it.
       if ((e.kind === 'local' || e.kind === 'collector') && !inCore(mx, mz)) {
         const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
         const cb = nodes[e.b].edges.length > 1 ? clearAt(e, e.b) + 0.8 : 0;
@@ -1879,6 +1950,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     nodes.forEach((n) => {
       if (n.edges.length > 1) disc(surface, n.x, n.z, n.width / 2, 0.1);
     });
+    addInstanced(unitBox(), stoneMaterial, pavements, { receiveShadow: true });
     for (const c of culs) disc(surface, c.x + c.ux * 1.5, c.z + c.uz * 1.5, 7, 0.1, 24);
     const toMesh = (list, material) => {
       if (!list.length) return;
@@ -1942,6 +2014,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         markedFrom.set(`${ei}:${ni}`, cl + STOP_LINE + 0.8);
         const rx = -uz;
         const rz = ux;
+        // Wrap each end with a reflective kerb strip, leaving the crossing open.
+        for (const side of [-1, 1]) {
+          const edge = side * (kerbToKerb + KERB_WIDTH) / 2;
+          zebras.push(placeMatrix(cx + rx * edge, SLAB_HEIGHT + 0.008, cz + rz * edge, ZEBRA_DEPTH, 1, 0.17, headingOf(ux, uz)));
+        }
         const stripes = Math.max(3, Math.floor((kerbToKerb - 0.6) / 0.95));
         for (let k = 0; k < stripes; k++) {
           const across = (k - (stripes - 1) / 2) * 0.95;
@@ -1958,7 +2035,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const dashes = [];
     const laneDashes = [];
     const centreLines = [];
-    const LINE_WIDTH = 0.13;
+    const LINE_WIDTH = 0.11;
     const dashRun = (list, e, ca, cb, offset) => {
       const usable = e.len - ca - cb;
       if (usable <= DASH_LENGTH) return;
@@ -2041,10 +2118,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       if (mesh) signalLamps.push({ mesh, heads: group.heads });
     }
     signalState.lamps = signalLamps;
+    signalState.last = -1;
 
     // Street lamps: staggered down both sides, arms reaching over the road.
     const lamps = [];
-    const furniture = { bins: [], hydrants: [], benches: [] };
+    const furniture = { bins: [], hydrants: [], benches: [], stops: [] };
     const lampPoints = [];
     for (const e of edges) {
       if (!e.lamps) continue;
@@ -2070,13 +2148,20 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         // under the deck rather than the deck.
         if (!e.elev) bakeLights.push([lx - rx * 1.15, lz - rz * 1.15, 3.4 + lift, 14, LAMP_LIGHT.r * 2.6, LAMP_LIGHT.g * 2.6, LAMP_LIGHT.b * 2.6]);
         // Street furniture on city pavements, half way to the next lamp.
-        if (city && !e.elev && i < count) {
+        if (city && !e.elev && i < count && usable / count >= 5) {
           for (const frac of [0.33, 0.66]) {
             if (rand() > 0.8) continue;
             const t2 = t + (usable / count) * frac;
             const fx = e.x1 + e.dx * t2 + rx * off;
             const fz = e.z1 + e.dz * t2 + rz * off;
             const kind = rand();
+            // Keep the shelter roof clear of signals and neighbouring furniture.
+            if (kind > 0.73 && e.kind !== 'local' && usable / count >= 10 && frac === 0.33 &&
+                furniture.stops.every(m => Math.hypot(m.elements[12] - fx, m.elements[14] - fz) > 45)) {
+              furniture.stops.push(placeMatrix(fx, SLAB_HEIGHT, fz, 1, 1, 1, headingOf(-rx, -rz)));
+              bakeLights.push([fx, fz, 2.1, 4, 0.7, 1.1, 1.5]);
+              continue;
+            }
             const list = kind < 0.35 ? furniture.bins : kind < 0.55 ? furniture.hydrants : furniture.benches;
             list.push(placeMatrix(fx, SLAB_HEIGHT, fz, 1, 1, 1, headingOf(-rx, -rz)));
           }
@@ -2105,7 +2190,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         for (let k = 0; k < slots; k++) {
           if (rand() > 0.5) continue;
           const t = ca + 3.1 + k * 6.2 + (rand() - 0.5) * 0.6;
-          parked.add(e.x1 + e.dx * t + rx * off, 0.1, e.z1 + e.dz * t + rz * off, heading, rand);
+          const x = e.x1 + e.dx * t + rx * off;
+          const z = e.z1 + e.dz * t + rz * off;
+          if (furniture.stops.some(m => Math.hypot(x - m.elements[12], z - m.elements[14]) < 5)) continue;
+          parked.add(x, 0.1, z, heading, rand);
         }
       }
     });
@@ -2132,9 +2220,31 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         new THREE.BoxGeometry(0.36, 0.4, 0.06).translate(0, 0.2, 0.62),
       ]),
       woodMaterial,
-      furniture.benches,
+      [...furniture.benches, ...furniture.stops],
       { castShadow: true }
     );
+    // A shallow canopy, route flag, timetable panel and illuminated edge.
+    if (furniture.stops.length) {
+      const part = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+      addInstanced(mergeGeometries([
+        part(1.18, 0.1, 2.85, 0, 2.04, 0),
+        part(0.07, 2, 0.07, -0.39, 1, -1.18),
+        part(0.07, 2, 0.07, -0.39, 1, 1.18),
+        part(0.08, 1.14, 0.62, -0.39, 1.22, 0.9),
+        part(0.07, 2.6, 0.07, 0.35, 1.3, -1.25),
+        // Bus pictogram on both sides of the luminous stop flag.
+        part(0.14, 0.2, 0.38, 0.35, 2.51, -1.25),
+        ...[-1.37, -1.13].map(z => new THREE.CylinderGeometry(0.042, 0.042, 0.14, 10)
+          .rotateZ(Math.PI / 2).translate(0.35, 2.41, z)),
+        ...[0, 1, 2, 3].map(i => part(0.13, 0.024, 0.33 - 0.035 * i, -0.39, 1.5 - i * 0.12, 0.9)),
+      ]), poleMaterial, furniture.stops, { castShadow: true });
+      addInstanced(mergeGeometries([
+        part(0.06, 0.06, 2.8, 0.58, 1.99, 0),
+        part(0.11, 0.93, 0.47, -0.39, 1.22, 0.9),
+        part(0.12, 0.39, 0.56, 0.35, 2.49, -1.25),
+        ...[-1.36, -1.25, -1.14].map(z => part(0.15, 0.08, 0.085, 0.35, 2.54, z)),
+      ]), houseWindowMaterial, furniture.stops, { colors: furniture.stops.map(() => new THREE.Color('#83d8ff')) });
+    }
     addInstanced(lampModel.head, lampMaterial, lamps);
     return { lampPoints };
   }
@@ -2148,7 +2258,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   };
   const SIGNAL_OFF = [new THREE.Color('#3a0f0c'), new THREE.Color('#3a2a0c'), new THREE.Color('#0c3a1d')];
   function updateSignals(now) {
-    if (!city?.signals?.length || now - signalState.last < 0.25) return;
+    if (!city?.signals?.length || now - signalState.last < 0.08) return;
     signalState.last = now;
     const { signals } = city;
     const stateOf = trafficSignal;
@@ -2607,12 +2717,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   function buildPedestrians(cityBlocks, rand, parent) {
     let walkers = [];
     for (const b of cityBlocks) {
-      const w = b.width + SIDEWALK * 1.1;
-      const d = b.depth + SIDEWALK * 1.1;
+      // Walk near the inner edge, leaving the kerb clear for street furniture.
+      const w = b.width + 0.66;
+      const d = b.depth + 0.66;
       const lap = 2 * (w + d);
       const n = Math.min(12, Math.floor(lap / 14 + rand() * 2));
       for (let i = 0; i < n && walkers.length < MAX_PEOPLE; i++) {
-        walkers.push({ block: b, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
+        walkers.push({ block: b, w, d, lap, p: (i + rand() * 0.6) * lap / n, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
       }
     }
     if (quality.people < 1) walkers = walkers.filter((p, i) => keepAt(i, 0.5, quality.people));
@@ -2642,8 +2753,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         else if ((q -= d) < w) [x, z, ux, uz] = [w / 2 - q, d / 2, -1, 0];
         else [x, z, ux, uz] = [-w / 2, d / 2 - (q - w), 0, -1];
         const sgn = Math.sign(p.v);
-        const [wx, wz] = fromRect(p.block, x, z);
-        tmpMatrix.makeRotationY(Math.atan2(-uz * sgn, ux * sgn) + (p.block.heading || 0)).setPosition(wx, SLAB_HEIGHT, wz);
+        const stride = p.p * Math.PI * 2;
+        const offset = sgn * 0.14 + 0.018 * Math.sin(stride);
+        const [wx, wz] = fromRect(p.block, x - uz * offset, z + ux * offset);
+        const heading = Math.atan2(-uz * sgn, ux * sgn) + (p.block.heading || 0);
+        tmpMatrix.makeRotationY(heading + 0.065 * Math.sin(stride))
+          .setPosition(wx, SLAB_HEIGHT + 0.024 * Math.sin(stride) ** 2, wz);
         bodies.setMatrixAt(i, tmpMatrix);
         heads.setMatrixAt(i, tmpMatrix);
       });
