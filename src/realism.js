@@ -6,6 +6,17 @@
  */
 import * as THREE from 'three';
 
+/**
+ * Where the moon hangs: low in the south-east, 6 degrees above the horizon,
+ * so it shows between the far hills and the clouds from the usual viewing
+ * angles. The sky dome draws it here and the reflection map puts it in the
+ * same place, so wet streets and glass mirror the moon you can see. (The
+ * moonlight that casts shadows comes from the same compass bearing, but
+ * higher, so the shadows stay short and readable.)
+ */
+export const MOON_DIR = new THREE.Vector3(0.8437, 0, -0.5369).multiplyScalar(Math.cos(THREE.MathUtils.degToRad(6))).setY(Math.sin(THREE.MathUtils.degToRad(6))).normalize();
+const glslVec3 = (v) => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
+
 // Value noise shared by the wet-road material and the light reflections,
 // so reflections are brightest exactly where the puddles are.
 const NOISE_GLSL = /* glsl */ `
@@ -158,10 +169,11 @@ export function createNightEnvironment(renderer) {
           c = mix(c, glow, smoothstep(0.25, 0.0, abs(h)) * 0.9);
           // Below the horizon: the lit city itself, dim and warm.
           c = mix(c, vec3(0.12, 0.08, 0.05), smoothstep(0.0, -0.15, h));
-          // The moon, high in the south-east.
-          vec3 moonDir = normalize(vec3(0.55, 0.62, -0.35));
-          c += vec3(1.2, 1.25, 1.4) * smoothstep(0.9993, 0.9997, dot(d, moonDir));
-          c += vec3(0.08, 0.09, 0.13) * pow(max(dot(d, moonDir), 0.0), 40.0);
+          // The moon, low in the south-east (MOON_DIR), with its halo.
+          vec3 moonDir = ${glslVec3(MOON_DIR)};
+          float mc = dot(d, moonDir);
+          c += vec3(1.25, 1.22, 1.15) * smoothstep(0.99932, 0.99950, mc);
+          c += vec3(0.1, 0.1, 0.13) * pow(max(mc, 0.0), 60.0) + vec3(0.05, 0.055, 0.08) * pow(max(mc, 0.0), 8.0);
           gl_FragColor = vec4(c, 1.0);
         }`,
     })

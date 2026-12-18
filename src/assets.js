@@ -1,9 +1,7 @@
 // src/assets.js
 //
-// Downloaded models, all CC0 by Kenney (licences in each assets/ folder).
-// Houses are modelled in src/houses.js instead.
-//   assets/cars    Car Kit 3.1
-//   assets/trees   Nature Kit 2.1
+// Downloaded car models, CC0 by Kenney (Car Kit 3.1, licence in assets/cars).
+// Houses are modelled in src/houses.js and trees built in src/trees.js.
 //
 // Every model is merged into one geometry in the city's conventions (base at
 // y = 0, centred, vehicles facing +x) and comes with a
@@ -20,14 +18,10 @@ export const CAR_MODEL_NAMES = [
   'sedan', 'sedan-sports', 'hatchback-sports', 'suv', 'suv-luxury', 'taxi',
   'van', 'police', 'ambulance', 'delivery', 'truck', 'garbage-truck',
 ];
-export const TREE_MODEL_NAMES = [
-  'tree_default', 'tree_oak', 'tree_detailed', 'tree_fat', 'tree_plateau', 'tree_default_dark', 'tree_oak_dark', 'tree_simple',
-  'tree_pineRoundA', 'tree_pineDefaultA', 'tree_pineTallA', 'tree_cone', 'tree_tall',
-];
 const SEDAN_LENGTH = 2.35; // the car set is scaled so the sedan is this long
 
 /** Loads a glTF and merges its meshes (in model space) into one geometry. */
-async function loadMerged(url, { keep = ['position', 'normal', 'uv'], perMesh } = {}) {
+async function loadMerged(url, { keep = ['position', 'normal', 'uv'] } = {}) {
   const gltf = await loader.loadAsync(url);
   gltf.scene.updateMatrixWorld(true);
   const parts = [];
@@ -37,7 +31,6 @@ async function loadMerged(url, { keep = ['position', 'normal', 'uv'], perMesh } 
     material ||= o.material;
     let g = o.geometry.clone().applyMatrix4(o.matrixWorld);
     if (g.index) g = g.toNonIndexed();
-    if (perMesh) perMesh(g, o.material);
     for (const key of Object.keys(g.attributes)) if (!keep.includes(key)) g.deleteAttribute(key);
     parts.push(g);
   });
@@ -127,56 +120,4 @@ export async function loadCars(base) {
     };
   }
   return { models: out, material };
-}
-
-/**
- * Trees: [{ name, near, far, conifer }], about 1 unit wide, base at y = 0.
- * Vertex colours carry the bark; an `aLeaf` attribute (1 on foliage) lets
- * the instance colour tint only the leaves.
- */
-export async function loadTrees(base) {
-  const loaded = await Promise.all(
-    TREE_MODEL_NAMES.map((n) =>
-      loadMerged(`${base}/${n}.glb`, {
-        keep: ['position', 'normal', 'color', 'aLeaf'],
-        perMesh(g, material) {
-          const leaf = /leaf/i.test(material.name) ? 1 : 0;
-          const c = leaf ? new THREE.Color(1, 1, 1) : new THREE.Color('#4a3424');
-          const colors = new Float32Array(g.attributes.position.count * 3);
-          for (let i = 0; i < g.attributes.position.count; i++) c.toArray(colors, i * 3);
-          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-          g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(leaf), 1));
-        },
-      })
-        .then((m) => [n, m])
-        .catch(() => null)
-    )
-  );
-  const ok = loaded.filter(Boolean);
-  if (!ok.length) return null;
-  return ok.map(([name, { geometry }]) => {
-    geometry.computeBoundingBox();
-    const b = geometry.boundingBox;
-    const width = Math.max(b.max.x - b.min.x, b.max.z - b.min.z);
-    const s = 1 / width;
-    geometry.translate(-(b.max.x + b.min.x) / 2, -b.min.y, -(b.max.z + b.min.z) / 2).scale(s, s, s);
-    const height = (b.max.y - b.min.y) * s;
-    const conifer = /pine|cone|tall/.test(name);
-    // Far away: a trunk and one low-poly crown.
-    const trunk = new THREE.CylinderGeometry(0.05, 0.07, height * 0.35, 5).translate(0, height * 0.175, 0).toNonIndexed();
-    const crown = conifer
-      ? new THREE.ConeGeometry(0.42, height * 0.75, 6).translate(0, height * 0.62, 0).toNonIndexed()
-      : new THREE.IcosahedronGeometry(0.46, 0).scale(1, (height * 0.6) / 0.92, 1).translate(0, height * 0.62, 0);
-    const paint = (g, color, leaf) => {
-      const n = g.attributes.position.count;
-      const colors = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) color.toArray(colors, i * 3);
-      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      g.setAttribute('aLeaf', new THREE.Float32BufferAttribute(new Float32Array(n).fill(leaf), 1));
-      g.deleteAttribute('uv');
-      return g;
-    };
-    const far = mergeGeometries([paint(trunk, new THREE.Color('#4a3424'), 0), paint(crown, new THREE.Color(1, 1, 1), 1)]);
-    return { name, near: geometry, far, conifer, height };
-  });
 }

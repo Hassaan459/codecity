@@ -17,9 +17,10 @@ import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
 import { buildRoadGraph, laneOffsets } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } from './traffic.js';
-import { loadCars, loadTrees } from './assets.js';
+import { loadCars } from './assets.js';
+import { loadRealTrees } from './trees.js';
 import { loadHouses } from './houses.js';
-import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness } from './realism.js';
+import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness, MOON_DIR } from './realism.js';
 import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
 import { createCityLighting, addGrade } from './lighting.js';
 import {
@@ -55,6 +56,9 @@ const LEDGE_TINT = new THREE.Color('#5d6577');
 const BALCONY_TINT = new THREE.Color('#8d939c');
 const TREE_COLORS = ['#2b6a43', '#33784b', '#3d8452', '#285d3c', '#4a7f45', '#5d8a3e', '#36704f'];
 const CONIFER_COLORS = ['#1f4d36', '#245a3d', '#1b4532', '#2b5e45'];
+// Tints for the photo-textured trees: near white, a little cooler, warmer or darker.
+const LEAF_TINTS = ['#ffffff', '#eef4e2', '#e2e9d0', '#fbf3dc', '#d9e2cc', '#f3f8ea', '#e6dfc2'];
+const CONIFER_TINTS = ['#ffffff', '#e4ebdc', '#d6dfd2', '#eef0e0'];
 const CAR_COLORS = ['#d9dee8', '#2a2f3a', '#a3242c', '#2456a0', '#e8e2d4', '#5a606b', '#8a7248', '#1e7a6a', '#c9a227'];
 
 // --- Geometry ------------------------------------------------------------------
@@ -87,6 +91,9 @@ const MAX_CARS = 1400;
 // Detailed models are drawn within this distance of the camera, cheap
 // stand-ins beyond it.
 const LOD_NEAR = 230;
+// Trees swap to their impostors sooner: the pictures hold up well, and leaf
+// cards are the costliest thing to draw in bulk.
+const TREE_NEAR = 120;
 const HOUSE_NEAR = 150;
 // Who's on the road, and who's parked: [model name, weight].
 const TRAFFIC_MIX = [
@@ -214,6 +221,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uTop: { value: new THREE.Color(SKY_TOP) },
         uMid: { value: new THREE.Color(SKY_MID) },
         uHorizon: { value: new THREE.Color(HORIZON) },
+        uMoonDir: { value: MOON_DIR },
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -226,8 +234,25 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uniform vec3 uTop;
         uniform vec3 uMid;
         uniform vec3 uHorizon;
+        uniform vec3 uMoonDir;
         varying vec3 vDir;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        float fbm(vec2 p) {
+          float s = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 5; i++) {
+            s += a * vnoise(p);
+            p = p * 2.03 + 7.1;
+            a *= 0.5;
+          }
+          return s;
+        }
         void main() {
           vec3 d = normalize(vDir);
           float h = d.y;
@@ -243,12 +268,52 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           vec2 lc = vec2(az * 420.0, h * 900.0);
           float lights = step(0.985, hash(floor(lc))) * smoothstep(0.3, 0.0, length(fract(lc) - 0.5));
           c += vec3(1.0, 0.72, 0.4) * lights * hill * smoothstep(ridge, ridge * 0.3, h) * 0.55;
-          // A sparse, faint star field in the upper sky.
-          vec2 cell = vec2(atan(d.z, d.x) * 90.0, asin(clamp(h, -1.0, 1.0)) * 90.0);
-          vec2 id = floor(cell);
-          float star = step(0.993, hash(id));
-          float r = length(fract(cell) - 0.5);
-          c += vec3(0.75, 0.8, 1.0) * star * smoothstep(0.22, 0.0, r) * smoothstep(0.25, 0.6, h) * 0.5;
+          // The moon (realism.js puts it in the same place in the reflection
+          // map): a disc with dark maria and craters, dimmer towards its
+          // rim, a soft halo and a wide glow. Its size in radians is MOON_R.
+          const float MOON_R = 0.034;
+          vec3 mRight = normalize(cross(vec3(0.0, 1.0, 0.0), uMoonDir));
+          vec3 mUp = cross(uMoonDir, mRight);
+          float mc = dot(d, uMoonDir);
+          vec2 mp = vec2(dot(d, mRight), dot(d, mUp)) / MOON_R;
+          float mr = mc > 0.0 ? length(mp) : 100.0;
+          float aa = max(fwidth(mr), 0.002);
+          float disc = smoothstep(1.0 + aa, 1.0 - aa, mr);
+          // Stars: two layers of fixed points (no twinkling), jittered off
+          // their grid, with a spread of brightness and colour; none behind
+          // the hills, in the haze or in the moon's glare.
+          float starMask = smoothstep(0.02, 0.22, h) * (1.0 - hill) * smoothstep(1.6, 5.0, mr);
+          vec3 stars = vec3(0.0);
+          for (int L = 0; L < 2; L++) {
+            float scale = L == 0 ? 64.0 : 150.0;
+            vec2 cell = vec2(az, asin(clamp(h, -1.0, 1.0))) * scale;
+            vec2 id = floor(cell);
+            float r1 = hash(id + float(L) * 17.0);
+            if (r1 < (L == 0 ? 0.955 : 0.93)) continue;
+            vec2 jitter = vec2(hash(id + 3.1), hash(id + 5.7)) * 0.6 + 0.2;
+            float dist = length(fract(cell) - jitter);
+            float bright = pow(hash(id + 9.3), 4.0) * (L == 0 ? 2.2 : 0.6) + (L == 0 ? 0.35 : 0.12);
+            // At least a pixel across, so they don't shimmer as the view turns.
+            float size = L == 0 ? 0.07 + 0.025 * bright : 0.13;
+            float temp = hash(id + 11.9);
+            vec3 tint = temp < 0.25 ? vec3(1.0, 0.82, 0.62) : temp > 0.8 ? vec3(0.72, 0.82, 1.0) : vec3(0.92, 0.94, 1.0);
+            stars += tint * bright * smoothstep(size, 0.0, dist);
+          }
+          c += stars * starMask * 0.85;
+          // A faint glow band of distant stars across the high sky.
+          float band = exp(-pow(dot(d, normalize(vec3(0.35, 0.55, 0.76))) * 3.2, 2.0));
+          c += vec3(0.05, 0.055, 0.08) * band * fbm(vec2(az * 6.0, h * 9.0)) * smoothstep(0.08, 0.5, h);
+          // Moon glow first (under the disc), then the disc itself.
+          float glow = mc > 0.0 ? pow(mc, 40.0) : 0.0;
+          c += vec3(0.07, 0.08, 0.11) * glow * (1.0 - hill * 0.6);
+          c += vec3(0.11, 0.12, 0.16) * exp(-max(mr - 1.0, 0.0) * 1.6) * (1.0 - disc);
+          if (disc > 0.0) {
+            float maria = smoothstep(0.48, 0.66, fbm(mp * 1.7 + vec2(4.2, 1.3)));
+            float craters = fbm(mp * 6.5 + 2.0);
+            float limb = sqrt(max(0.0, 1.0 - mr * mr));
+            vec3 surface = vec3(1.0, 0.96, 0.89) * (1.0 - 0.48 * maria) * (0.86 + 0.28 * craters) * (0.72 + 0.28 * limb);
+            c = mix(c, surface * 0.95, disc);
+          }
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -500,12 +565,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     loadHouses('assets/houses', renderer, nightEnv)
       .then((r) => Object.assign(assets, { houses: r.houses, houseMaterial: r.material, houseFarMaterial: r.farMaterial }))
       .catch(() => {}),
-    loadTrees('assets/trees')
+    loadRealTrees('assets/trees', renderer)
       .then((r) => r && (assets.trees = r))
-      .catch(() => {}),
+      .catch((e) => console.warn('trees: using the built-in models', e)),
   ]);
   const farCarMaterials = {};
-  const treeMaterial = createTreeMaterial();
   // Level-of-detail sets of the current city, re-sorted as the camera moves.
   let currentLods = [];
   let balconyDirty = false; // a balcony colour changed: re-sort the LOD sets now
@@ -888,7 +952,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   /**
    * Instances drawn in detail near the camera and as cheap stand-ins further
    * away. variants: [{ near: parts, far: parts }], parts: [{ geometry,
-   * material, tint?, shadow? }]. Each item is a matrix (and a colour, used
+   * material, tint?, shadow?, shadowGeometry? }]. Each item is a matrix (and a colour, used
    * by tinted parts). Re-sorted a few times a second while the camera moves.
    */
   function createLod(variants, nearDist = LOD_NEAR, thin = null) {
@@ -933,7 +997,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           // don't need the shadow map redrawn.
           const caster = variant.far.find((p) => p.shadow) || variant.near.find((p) => p.shadow);
           if (caster) {
-            const proxy = new THREE.InstancedMesh(caster.geometry, caster.material, n);
+            const proxy = new THREE.InstancedMesh(caster.shadowGeometry || caster.geometry, caster.material, n);
             mats.forEach((m, i) => proxy.setMatrixAt(i, m));
             proxy.castShadow = true;
             proxy.frustumCulled = false;
@@ -1015,17 +1079,18 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       },
     };
   }
-  /** Trees from the Nature Kit: broadleaf and conifer kinds, tinted per tree. */
+  /**
+   * Photo-textured trees (trees.js): leaf cards near the camera, baked
+   * impostors further out. The tint is kept close to white so the photos'
+   * own greens show; it only nudges each tree's shade and warmth.
+   */
   function createModelTreeBatch(models) {
     const broad = [];
     const conifers = [];
     models.forEach((m, i) => (m.conifer ? conifers : broad).push(i));
     const lod = createLod(
-      models.map((m) => ({
-        near: [{ geometry: m.near, material: treeMaterial, tint: true, shadow: true, receive: true }],
-        far: [{ geometry: m.far, material: treeMaterial, tint: true }],
-      })),
-      LOD_NEAR,
+      models.map((m) => ({ near: m.near, far: m.far })),
+      TREE_NEAR,
       'trees'
     );
     return {
@@ -1033,17 +1098,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const conifer = rand() < 0.26 && conifers.length;
         const pool = conifer ? conifers : broad.length ? broad : conifers;
         const v = pool[Math.floor(rand() * pool.length)];
-        const k = s * (1.55 + rand() * 0.5);
-        const color = new THREE.Color((conifer ? CONIFER_COLORS : TREE_COLORS)[Math.floor(rand() * (conifer ? CONIFER_COLORS : TREE_COLORS).length)]);
-        color.offsetHSL((rand() - 0.5) * 0.03, 0, (rand() - 0.5) * 0.06);
-        lod.add(v, placeMatrix(x, y, z, k, k * (0.9 + rand() * 0.3), k, rand() * Math.PI * 2), color);
+        const k = s * (1.9 + rand() * 0.6);
+        const tints = conifer ? CONIFER_TINTS : LEAF_TINTS;
+        const color = new THREE.Color(tints[Math.floor(rand() * tints.length)]);
+        color.multiplyScalar(0.9 + rand() * 0.18);
+        lod.add(v, placeMatrix(x, y, z, k, k * (0.9 + rand() * 0.25), k, rand() * Math.PI * 2), color);
       },
       flush() {
         lod.flush(cityGroup);
       },
     };
   }
-
 
   /**
    * Leftover lots: one plaza with a fountain near downtown, some parking
@@ -3633,27 +3698,4 @@ function createGlowTexture() {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
-}
-
-// --- Materials for the downloaded models ---------------------------------------
-
-/** Vertex-coloured trees; the instance colour tints only the foliage (aLeaf = 1). */
-function createTreeMaterial() {
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: true });
-  material.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aLeaf;')
-      .replace(
-        '#include <color_vertex>',
-        `vColor = vec3(1.0);
-        #ifdef USE_COLOR
-          vColor *= color;
-        #endif
-        #ifdef USE_INSTANCING_COLOR
-          vColor *= mix(vec3(1.0), instanceColor.xyz, aLeaf);
-        #endif`
-      );
-  };
-  material.customProgramCacheKey = () => 'codecity-tree-v1';
-  return material;
 }
