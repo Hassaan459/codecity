@@ -36,6 +36,7 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
 | `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; streets come in three widths (arterials, avenues, local streets), small cities get longer blocks with fewer cross streets, and some blocks are left open as tree-lined squares |
+| `src/lighting.js` | Night lighting: every street lamp, porch light and shop window is baked into one light map per city, which every surface reads (so thousands of lamps cost one texture lookup), plus soft shadowing where buildings meet the ground and the final colour grade |
 | `src/realism.js` | Photo textures on the ground, wet streets with puddles, night-sky reflections, street lights reflected in the road |
 | `src/assets.js` | Loads the downloaded car, house and tree models, with simple stand-ins for drawing far away |
 | `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |

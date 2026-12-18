@@ -21,6 +21,7 @@ import { loadCars, loadTrees } from './assets.js';
 import { loadHouses } from './houses.js';
 import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness } from './realism.js';
 import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
+import { createCityLighting, addGrade } from './lighting.js';
 import {
   createVehicleModels,
   createCloudGeometry,
@@ -137,7 +138,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   let pixelRatio = maxPixelRatio;
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.45;
+  renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   // Shadows come only from things that never move, so the shadow map is
@@ -175,7 +176,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const bloomSetSize = bloom.setSize.bind(bloom);
   bloom.setSize = (w, h) => bloomSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const outputPass = new OutputPass();
+  // Filmic grade on the final image (cool shadows, warm lights, vignette),
+  // done inside the output pass rather than as a pass of its own.
+  const grade = addGrade(outputPass);
+  composer.addPass(outputPass);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -255,17 +260,26 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   scene.add(sky);
 
   // --- Lights -------------------------------------------------------------------
-  scene.add(new THREE.HemisphereLight('#b4c6f2', '#3a3020', 1.3));
+  // A dim, cool sky fill and a moon: most of what you see at street level
+  // comes from the city's own lamps and windows, baked into a light map
+  // (lighting.js) that every lit material reads.
+  scene.add(new THREE.HemisphereLight('#8ea3d6', '#1c1812', 0.55));
 
-  const moon = new THREE.DirectionalLight('#cddaff', 1.2);
+  const moon = new THREE.DirectionalLight('#b9caff', 0.85);
   moon.castShadow = true;
   moon.shadow.camera.layers.enable(1); // shadow-only stand-ins live on layer 1
   moon.shadow.mapSize.set(2048, 2048);
   scene.add(moon, moon.target);
 
-  const cityGlow = new THREE.DirectionalLight('#ffa566', 0.55); // warm bounce from the streets
+  const cityGlow = new THREE.DirectionalLight('#ffa566', 0.12); // faint warm bounce from the streets
   cityGlow.position.set(-1, 0.25, 1);
   scene.add(cityGlow, cityGlow.target);
+
+  // Street lamps, porch lights, shop windows and lit facades, baked once per
+  // city. bakeLights: [x, z, height, reach, r, g, b] each.
+  const cityLighting = createCityLighting(renderer);
+  let bakeLights = [];
+  const LAMP_LIGHT = new THREE.Color('#ffb46a');
 
   // --- Realism: photo textures and a night-sky reflection map -------------------
   const groundTextures = loadGroundTextures(renderer);
@@ -300,18 +314,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // Light sources are pushed above 1.0 so the bloom pass picks them up.
   const lampMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(LAMP_COLOR).multiplyScalar(1.7) });
   const glowTexture = createGlowTexture();
-  const poolMaterial = new THREE.MeshBasicMaterial({
-    map: glowTexture,
-    color: '#ffb35c',
-    transparent: true,
-    opacity: 0.17,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    fog: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
   const propMaterial = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.3 });
   const kerbMaterial = new THREE.MeshStandardMaterial({ color: '#8b8f98', roughness: 0.85 });
   const plazaMaterial = new THREE.MeshStandardMaterial({ color: '#363d4d', roughness: 0.8 });
@@ -604,6 +606,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     renderer.domElement.style.cursor = '';
 
     const { buildings, districts, cityBlocks = [], parks, pockets = [], trees: seamTrees = [], streets, bounds, anchor } = layout;
+    bakeLights = [];
     const rand = mulberry32(hashString(seed));
     const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
     const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
@@ -658,6 +661,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const sky = buildSkyTraffic(center, downtown, radius, bounds.maxHeight, outskirts.reach, rand);
 
     const labels = buildLabels(districts);
+    bakeCityLight(buildings, outskirts.houses);
 
     city = {
       lods: currentLods,
@@ -685,6 +689,31 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     growStart = animate && !reducedMotion ? clock.getElapsedTime() + 0.15 : -100;
     labelRenderer.domElement.classList.remove('is-ready');
+  }
+
+  /**
+   * Bakes the city's light map (see lighting.js): the lamps gathered while
+   * building, plus a footprint per tower and house for soft occlusion at
+   * their base and the glow of their lit windows, and a porch light on
+   * most houses.
+   */
+  function bakeCityLight(buildings, houses) {
+    const footprints = [];
+    for (const b of buildings) {
+      const glow = 0.05 * Math.min(1, 0.35 + b.height / 25);
+      footprints.push([b.x + b.width / 2, b.y + b.depth / 2, b.width / 2, b.depth / 2, b.heading || 0, glow, glow * 0.78, glow * 0.52]);
+    }
+    for (const h of houses) {
+      const flat = h.kind === 'apartment';
+      const glow = flat ? 0.04 : 0.015;
+      footprints.push([h.x, h.z, (h.w + (h.garage ? 3 : 0)) / 2, h.d / 2, h.heading, glow, glow * 0.78, glow * 0.52]);
+      if (!flat && keepAt(h.x, h.z, 0.7)) {
+        const lz = h.d / 2 + 0.8; // over the front door
+        bakeLights.push([h.x + lz * Math.sin(h.heading), h.z + lz * Math.cos(h.heading), 2.2, 7, 0.45, 0.33, 0.19]);
+      }
+    }
+    cityLighting.bake({ lights: bakeLights, footprints });
+    cityLighting.patchTree(scene);
   }
 
   function addInstanced(geometry, material, matrices, { colors = null, castShadow = false, receiveShadow = false, parent = cityGroup } = {}) {
@@ -1081,7 +1110,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           const off = side * (PATH / 2 + 0.55);
           const [bx, bz] = path.along ? [path.x + t, path.z + PATH / 2 + off] : [path.x + PATH / 2 + off, path.z + t];
           if (rand() < 0.6) benches.push(placeMatrix(bx, PARK_HEIGHT, bz, 1.3, 0.42, 0.45, path.along ? 0 : Math.PI / 2));
-          else bollards.push(placeMatrix(bx, PARK_HEIGHT, bz, 1, 1, 1));
+          else {
+            bollards.push(placeMatrix(bx, PARK_HEIGHT, bz, 1, 1, 1));
+            bakeLights.push([bx, bz, 1.4, 6, LAMP_LIGHT.r * 0.55, LAMP_LIGHT.g * 0.55, LAMP_LIGHT.b * 0.55]);
+          }
         }
       }
       const offPath = (x, z) => lotPaths.every((q) => x < q.x - 1.2 || x > q.x + q.w + 1.2 || z < q.z - 1.2 || z > q.z + q.d + 1.2);
@@ -1096,7 +1128,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addInstanced(unitBox(), woodMaterial, benches, { castShadow: true, parent: lateParent });
     addInstanced(new THREE.CylinderGeometry(0.05, 0.07, 1.3, 6).translate(0, 0.65, 0), poleMaterial, bollards, { parent: lateParent });
     addInstanced(new THREE.SphereGeometry(0.16, 10, 8).translate(0, 1.38, 0), lampMaterial, bollards, { parent: lateParent });
-    addInstanced(new THREE.PlaneGeometry(4.5, 4.5).rotateX(-Math.PI / 2).translate(0, 0.2, 0), poolMaterial, bollards, { parent: lateParent });
 
     // Plaza: paving, a ring of trees and a lit fountain in the middle.
     const basins = [];
@@ -1968,6 +1999,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const lz = e.z1 + e.dz * t + rz * off;
         lamps.push(placeMatrix(lx, (e.elev || 0) + lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
         lampPoints.push({ x: lx - rx * 1.15, z: lz - rz * 1.15 });
+        // Lamps on bridges stay out of the bake: it would light the ground
+        // under the deck rather than the deck.
+        if (!e.elev) bakeLights.push([lx - rx * 1.15, lz - rz * 1.15, 3.4 + lift, 14, LAMP_LIGHT.r * 2.6, LAMP_LIGHT.g * 2.6, LAMP_LIGHT.b * 2.6]);
         // Street furniture on city pavements, half way to the next lamp.
         if (city && !e.elev && i < count) {
           for (const frac of [0.33, 0.66]) {
@@ -2035,14 +2069,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       { castShadow: true }
     );
     addInstanced(lampModel.head, lampMaterial, lamps);
-    // The glow lies well above everything flat it falls on (it is additive
-    // and writes no depth, so the gap can't be seen); a centimetre-thin gap
-    // made it flicker against the road from a distance.
-    addInstanced(new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2).translate(1.15, 0.0, 0), poolMaterial, lamps.map((m) => {
-      const g = m.clone();
-      g.elements[13] = Math.max(g.elements[13], 0) + (g.elements[13] > 0.1 ? 0.2 : 0.5);
-      return g;
-    }));
     return { lampPoints };
   }
 
@@ -2337,10 +2363,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const [ax, az] = fromRect(b, 0, face + out * 0.36);
       awnings.push(placeMatrix(ax, SLAB_HEIGHT + 0.95, az, w, 0.1, 0.72, heading));
       awningC.push(new THREE.Color(AWNING_COLORS[Math.floor(rand() * AWNING_COLORS.length)]));
+      // The lit shop window throws warm light across the pavement.
+      const [lx, lz] = fromRect(b, 0, face + out * 0.9);
+      bakeLights.push([lx, lz, 1.3, 6, 0.42, 0.31, 0.19]);
       if (b.height > 2.4) {
         const [sx, sz] = fromRect(b, (rand() - 0.5) * (b.width - w) * 0.5, face + out * 0.05);
         signs.push(placeMatrix(sx, SLAB_HEIGHT + 1.2, sz, w * (0.45 + rand() * 0.35), 0.3, 0.08, heading));
-        signC.push(SIGN_COLORS[Math.floor(rand() * SIGN_COLORS.length)]);
+        const sc = SIGN_COLORS[Math.floor(rand() * SIGN_COLORS.length)];
+        signC.push(sc);
+        const [gx, gz] = fromRect(b, 0, face + out * 0.7);
+        bakeLights.push([gx, gz, 1.4, 4, sc.r * 0.045, sc.g * 0.045, sc.b * 0.045]);
       }
     }
     addInstanced(unitBox(), clothMaterial, awnings, { colors: awningC, castShadow: true, parent });
@@ -2944,6 +2976,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     labelRenderer.setSize(viewWidth, viewHeight);
     camera.aspect = viewWidth / viewHeight;
     camera.updateProjectionMatrix();
+    grade.uAspect.value = camera.aspect;
   }
   new ResizeObserver(resize).observe(container);
   resize();
@@ -3113,6 +3146,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
 
     if (frameCount % 4 === 0) declutterLabels(viewWidth, viewHeight);
+    // Models that load late bring their own materials: let them see the light map.
+    if (frameCount % 120 === 0) cityLighting.patchTree(scene);
 
     // Frames that redraw the shadow map are slow by design: don't judge
     // the machine by them.
