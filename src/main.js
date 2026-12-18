@@ -8,6 +8,7 @@ import { fetchRepoData } from './github.js';
 import { computeLayout } from './layout.js';
 import { createCityScene } from './scene.js';
 import { createDemoTree } from './demo.js';
+import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
 import { formatBytes, formatNumber, parseRepoInput, LANGUAGES } from './utils.js';
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +49,10 @@ const els = {
   btnRotate: $('btn-rotate'),
   btnLabels: $('btn-labels'),
   btnShot: $('btn-shot'),
+  btnGraphics: $('btn-graphics'),
+  graphicsPanel: $('graphics-panel'),
+  graphicsList: $('graphics-list'),
+  graphicsStatus: $('graphics-status'),
   hint: $('hint'),
   tooltip: $('tooltip'),
   tooltipName: $('tooltip-name'),
@@ -89,6 +94,93 @@ try {
   els.chips.forEach((chip) => (chip.disabled = true));
 }
 
+// --- Graphics settings ----------------------------------------------------------
+// Auto lets the scene lower its resolution when frames run slow; the other
+// presets are fixed. The choice is remembered on this device.
+
+const GRAPHICS_KEY = 'codecity.graphics';
+
+function savedGraphics() {
+  try {
+    const value = localStorage.getItem(GRAPHICS_KEY);
+    return value && Object.hasOwn(QUALITY_PRESETS, value) ? value : DEFAULT_QUALITY;
+  } catch {
+    return DEFAULT_QUALITY; // storage blocked (private mode, sandboxed frame)
+  }
+}
+
+// ?debug exposes the scene for testing from the console.
+if (city && new URLSearchParams(location.search).has('debug')) window.codecity = city;
+
+let graphics = savedGraphics();
+// Before the first city is built, so it starts with the right densities.
+city?.setQuality(graphics);
+
+for (const [key, preset] of Object.entries(QUALITY_PRESETS)) {
+  const row = document.createElement('label');
+  row.className = 'graphics__option';
+  const input = document.createElement('input');
+  input.type = 'radio';
+  input.name = 'graphics';
+  input.value = key;
+  input.checked = key === graphics;
+  const name = document.createElement('span');
+  name.className = 'graphics__name';
+  name.textContent = preset.label;
+  const note = document.createElement('span');
+  note.className = 'graphics__note';
+  note.textContent = preset.note;
+  row.append(input, name, note);
+  els.graphicsList.appendChild(row);
+}
+
+function showGraphicsStatus() {
+  if (!city) return;
+  const share = Math.round(city.resolutionShare() * 100);
+  els.graphicsStatus.textContent =
+    graphics === 'auto' ? `Sharpness now ${share}% of your screen, set automatically` : `Sharpness ${share}% of your screen`;
+}
+
+let graphicsTimer = 0;
+function setGraphicsOpen(open) {
+  els.graphicsPanel.hidden = !open;
+  els.btnGraphics.setAttribute('aria-expanded', String(open));
+  clearInterval(graphicsTimer);
+  if (!open) return;
+  showGraphicsStatus();
+  // Auto may change the resolution while the panel is open.
+  graphicsTimer = setInterval(showGraphicsStatus, 1000);
+  els.graphicsList.querySelector('input:checked')?.focus({ preventScroll: true });
+}
+
+els.btnGraphics.addEventListener('click', () => setGraphicsOpen(els.graphicsPanel.hidden));
+
+els.graphicsList.addEventListener('change', (event) => {
+  const value = event.target.value;
+  if (!city || !Object.hasOwn(QUALITY_PRESETS, value)) return;
+  graphics = value;
+  try {
+    localStorage.setItem(GRAPHICS_KEY, value);
+  } catch {
+    // Not saved, but still applied for this visit.
+  }
+  const rebuilt = city.setQuality(value);
+  if (rebuilt && state.current) {
+    // The city was rebuilt with more or fewer trees, people and cars:
+    // put back what the user had picked out.
+    applyFilters();
+    if (state.selected != null) city.select(state.selected);
+  }
+  showGraphicsStatus();
+});
+
+// Close when tapping or clicking anywhere else.
+document.addEventListener('pointerdown', (event) => {
+  if (els.graphicsPanel.hidden) return;
+  if (els.graphicsPanel.contains(event.target) || els.btnGraphics.contains(event.target)) return;
+  setGraphicsOpen(false);
+});
+
 const DEMO_SEED = 'codecity-demo';
 const demoLayout = computeLayout(createDemoTree(), { seed: DEMO_SEED });
 
@@ -126,6 +218,7 @@ function showLanding() {
   cancelRequest();
   setMode('landing');
   state.current = null;
+  setGraphicsOpen(false);
   closeCard();
   hideTooltip();
   hideToast();
@@ -573,8 +666,14 @@ window.addEventListener('popstate', () => {
 });
 
 document.addEventListener('keydown', (event) => {
-  const typing = event.target instanceof HTMLInputElement;
+  // Text boxes only: a focused radio button (graphics panel) isn't typing.
+  const typing = event.target instanceof HTMLInputElement && !['radio', 'checkbox'].includes(event.target.type);
   if (event.key === 'Escape' && !typing) {
+    if (!els.graphicsPanel.hidden) {
+      setGraphicsOpen(false);
+      els.btnGraphics.focus();
+      return;
+    }
     if (!els.card.hidden) closeCard();
     hideToast();
   }

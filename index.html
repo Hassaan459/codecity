@@ -111,7 +111,18 @@
     <button type="button" class="icon-btn" id="btn-shot" data-tip="Save as image" aria-label="Save as image">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M2.5 6.5h3l1.5-2h6l1.5 2h3v9h-15z"/><circle cx="10" cy="11" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
     </button>
+    <button type="button" class="icon-btn" id="btn-graphics" data-tip="Graphics" aria-label="Graphics settings" aria-expanded="false" aria-controls="graphics-panel">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 5.5h8M15 5.5h2M3 10h2M9 10h8M3 14.5h6M13 14.5h4"/><circle cx="13" cy="5.5" r="2"/><circle cx="7" cy="10" r="2"/><circle cx="11" cy="14.5" r="2"/></g></svg>
+    </button>
   </nav>
+
+  <section class="panel graphics" id="graphics-panel" aria-labelledby="graphics-title" hidden>
+    <h2 class="graphics__title" id="graphics-title">Graphics</h2>
+    <fieldset class="graphics__list" id="graphics-list">
+      <legend class="sr-only">Graphics quality</legend>
+    </fieldset>
+    <p class="graphics__status" id="graphics-status" aria-live="polite"></p>
+  </section>
 
   <!-- The maker's links: GitHub, portfolio, LinkedIn. -->
   <nav class="socials" aria-label="Made by Hassaan Tariq">

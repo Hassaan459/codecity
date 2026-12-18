@@ -226,7 +226,8 @@ body.is-exploring #stage::after {
   color: var(--text);
 }
 
-.icon-btn[aria-pressed='true'] {
+.icon-btn[aria-pressed='true'],
+.icon-btn[aria-expanded='true'] {
   color: var(--amber);
   background: rgba(255, 181, 71, 0.12);
 }
@@ -892,8 +893,89 @@ body.is-exploring .legend {
   transform: none;
 }
 
+/* Graphics settings: a small panel that opens above the view tools. */
+.graphics {
+  position: fixed;
+  right: var(--gutter);
+  bottom: calc(var(--gutter) + 56px + env(safe-area-inset-bottom));
+  z-index: 25;
+  width: 300px;
+  max-height: calc(100dvh - var(--gutter) * 2 - 70px);
+  overflow-y: auto;
+  padding: 14px 10px 12px;
+  background: var(--glass-strong);
+}
+
+.graphics__title {
+  margin: 0 6px 8px;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.graphics__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.graphics__option {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  column-gap: 10px;
+  align-items: center;
+  padding: 9px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.graphics__option:hover {
+  background: rgba(150, 172, 225, 0.1);
+}
+
+.graphics__option:has(input:checked) {
+  background: rgba(255, 181, 71, 0.12);
+}
+
+.graphics__option input {
+  grid-row: span 2;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--amber);
+}
+
+.graphics__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.graphics__option:has(input:checked) .graphics__name {
+  color: var(--amber-hi);
+}
+
+.graphics__note {
+  grid-column: 2;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.graphics__status {
+  margin: 8px 8px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--faint);
+}
+
 /* Maker's links: bottom right on the landing page; while exploring they
-   slide left to sit beside the view tools (4 buttons: 168px wide). */
+   slide left to sit beside the view tools (5 buttons: 208px wide). */
 .socials {
   position: fixed;
   right: var(--gutter);
@@ -916,7 +998,7 @@ body.is-exploring .legend {
 }
 
 body.is-exploring .socials {
-  right: calc(var(--gutter) + 176px);
+  right: calc(var(--gutter) + 216px);
 }
 
 /* Narrower windows: on the landing page the hero can reach the right
@@ -1137,7 +1219,7 @@ body.is-landing .loader {
 
   .legend {
     left: var(--gutter);
-    right: calc(var(--gutter) + 180px);
+    right: calc(var(--gutter) + 220px);
     width: auto;
     padding: 6px;
   }
@@ -1183,6 +1265,17 @@ body.is-landing .loader {
   body.is-exploring .socials {
     right: var(--gutter);
     bottom: calc(var(--gutter) + 54px + env(safe-area-inset-bottom));
+  }
+
+  /* Phones: the panel spans the width, above the view tools. */
+  .graphics {
+    left: var(--gutter);
+    right: var(--gutter);
+    width: auto;
+  }
+
+  .graphics__option {
+    padding: 11px 8px; /* taller rows: easier to tap */
   }
 
   .view-tools .icon-btn::after,

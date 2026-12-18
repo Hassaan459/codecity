@@ -19,7 +19,8 @@ import { buildRoadGraph } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
 import { loadCars, loadTrees } from './assets.js';
 import { loadHouses } from './houses.js';
-import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections } from './realism.js';
+import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness } from './realism.js';
+import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
 import {
   createVehicleModels,
   createCloudGeometry,
@@ -110,6 +111,10 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const AWNING_COLORS = ['#8c2a2a', '#2a5c3a', '#24406e', '#7a4a1e', '#5a2a52', '#1f5f63', '#9a7a2a'];
 const SIGN_COLORS = ['#ff4fa3', '#4fe6ff', '#ffb347', '#9dff5a', '#ff5a4f', '#c58bff', '#ffffff'].map((c) => new THREE.Color(c).multiplyScalar(1.5));
 
+// Thins things out for the lower graphics presets: keeps a fixed share of
+// them, picked by position, so the same ones stay whatever the camera does.
+const keepAt = (x, z, share) => share >= 1 || ((Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1 + 1) % 1 < share;
+
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
 
@@ -139,6 +144,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // drawn when the city is built (and while it grows), not every frame.
   renderer.shadowMap.autoUpdate = false;
   let shadowFrames = 0;
+  // Graphics preset (see quality.js). Densities and the detail distance are
+  // read while the city is built; the rest applies at once.
+  let qualityName = DEFAULT_QUALITY;
+  let quality = QUALITY_PRESETS[DEFAULT_QUALITY];
+  let lodScale = 1;
+  let lastCity = null; // the last setCity arguments, to rebuild with new densities
   renderer.domElement.className = 'city-canvas';
   container.appendChild(renderer.domElement);
 
@@ -584,6 +595,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * @param {{interactive?: boolean, animate?: boolean, seed?: string}} options
    */
   function setCity(layout, { interactive: isInteractive = true, animate = true, seed = 'city' } = {}) {
+    lastCity = { layout, interactive: isInteractive, seed };
     clearCity();
     currentLods = [];
     interactive = isInteractive;
@@ -626,9 +638,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
     const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked);
     fillGaps(core, cityBlocks, parks, roads.edges, outskirts.houses, trees, rand);
-    buildRiver(outskirts, lampPoints, rand, trees);
+    const riverGlints = buildRiver(outskirts, lampPoints, rand, trees);
     const lampGlints = createLightReflections(lampPoints);
     if (lampGlints) cityGroup.add(lampGlints);
+    const glints = [lampGlints, riverGlints].filter(Boolean);
+    for (const g of glints) g.visible = quality.streaks;
     const boats = buildBoats(outskirts, rand, lateGroup);
     buildHouses(outskirts.houses, trees, outskirts.trees, rand, parked);
     trees.flush();
@@ -658,6 +672,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       people,
       boats,
       sky,
+      glints,
       ...towers,
     };
     city.grid = buildCollisionGrid(buildings, towers.centers);
@@ -845,7 +860,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * material, tint?, shadow? }]. Each item is a matrix (and a colour, used
    * by tinted parts). Re-sorted a few times a second while the camera moves.
    */
-  function createLod(variants, nearDist = LOD_NEAR) {
+  function createLod(variants, nearDist = LOD_NEAR, thin = null) {
     const items = variants.map(() => ({ mats: [], colors: [] }));
     const lod = {
       sets: [],
@@ -855,8 +870,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         items[v].colors.push(color);
       },
       flush(parent = cityGroup) {
+        const share = thin ? quality[thin] : 1;
         lod.sets = variants.map((variant, v) => {
-          const { mats, colors } = items[v];
+          let { mats, colors } = items[v];
+          if (share < 1) {
+            const keep = mats.map((m) => keepAt(m.elements[12], m.elements[14], share));
+            mats = mats.filter((_, i) => keep[i]);
+            colors = colors.filter((_, i) => keep[i]);
+          }
           const n = mats.length;
           if (!n) return null;
           const xs = new Float32Array(n);
@@ -896,10 +917,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const { last } = lod;
         if (!force) {
           if (now - last.t < 0.2) return;
-          if (Math.hypot(cam.x - last.x, cam.y - last.y, cam.z - last.z) < nearDist * 0.05) return;
+          if (Math.hypot(cam.x - last.x, cam.y - last.y, cam.z - last.z) < nearDist * lodScale * 0.05) return;
         }
         Object.assign(last, { x: cam.x, y: cam.y, z: cam.z, t: now });
-        const reach = nearDist * nearDist - cam.y * cam.y;
+        const near = nearDist * lodScale;
+        const reach = near * near - cam.y * cam.y;
         for (const set of lod.sets) {
           if (!set) continue;
           let nn = 0;
@@ -949,9 +971,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         colors.push(new THREE.Color(TREE_COLORS[Math.floor(rand() * TREE_COLORS.length)]).offsetHSL(0, 0, (rand() - 0.5) * 0.05));
       },
       flush() {
-        addInstanced(new THREE.CylinderGeometry(0.1, 0.17, 1, 6).translate(0, 0.5, 0), trunkMaterial, trunks, { castShadow: true });
-        addInstanced(createCrownGeometry(), crownMaterial, crowns, { colors, castShadow: true, receiveShadow: true });
-        addInstanced(createFirGeometry(), crownMaterial, firs, { colors: firColors, castShadow: true, receiveShadow: true });
+        const keep = (m) => keepAt(m.elements[12], m.elements[14], quality.trees);
+        const thin = (mats, cols) => {
+          const k = mats.map(keep);
+          return [mats.filter((_, i) => k[i]), cols && cols.filter((_, i) => k[i])];
+        };
+        const [crownMats, crownColors] = thin(crowns, colors);
+        const [firMats, firCols] = thin(firs, firColors);
+        addInstanced(new THREE.CylinderGeometry(0.1, 0.17, 1, 6).translate(0, 0.5, 0), trunkMaterial, trunks.filter(keep), { castShadow: true });
+        addInstanced(createCrownGeometry(), crownMaterial, crownMats, { colors: crownColors, castShadow: true, receiveShadow: true });
+        addInstanced(createFirGeometry(), crownMaterial, firMats, { colors: firCols, castShadow: true, receiveShadow: true });
       },
     };
   }
@@ -964,7 +993,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       models.map((m) => ({
         near: [{ geometry: m.near, material: treeMaterial, tint: true, shadow: true, receive: true }],
         far: [{ geometry: m.far, material: treeMaterial, tint: true }],
-      }))
+      })),
+      LOD_NEAR,
+      'trees'
     );
     return {
       add(x, y, z, s, rand) {
@@ -1205,7 +1236,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const [w, d] = size(len, 1.1 + rand() * 0.5);
       streaks.push(boxMatrix(x, WATER_LEVEL + 0.15, z, w, 1, d));
     }
-    addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), reflectionMaterial, streaks);
+    const glints = addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), reflectionMaterial, streaks);
 
     // Islands: a sandy rim around a grassy, wooded hump.
     for (const isl of river.islands || []) {
@@ -1231,7 +1262,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
     }
 
-    if (!bridge) return;
+    if (!bridge) return glints;
     const lo = bridge.waterFrom;
     const hi = bridge.waterTo;
     const width = hi - lo;
@@ -1305,6 +1336,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
     const cables = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), cableMaterial);
     cityGroup.add(cables);
+    return glints;
   }
 
   /** Gaps inside districts become small raised gardens with a few trees. */
@@ -2324,7 +2356,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     function update(delta, now) {
       sim.step(delta, now);
       const cam = camera.position;
-      const reach = LOD_NEAR * LOD_NEAR - cam.y * cam.y;
+      const nearDist = LOD_NEAR * lodScale;
+      const reach = nearDist * nearDist - cam.y * cam.y;
       for (const c of counts) c[0] = c[1] = 0;
       for (const car of sim.cars) {
         const set = sets[car.type];
@@ -2367,7 +2400,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   function createParkedCars() {
     const mix = vehicleMix(PARKED_MIX, [['sedan', 60], ['suv', 28], ['van', 12]]);
     const totalWeight = mix.reduce((sum, [, w]) => sum + w, 0);
-    const lod = createLod(mix.map(([name]) => vehicleKind(name)));
+    const lod = createLod(mix.map(([name]) => vehicleKind(name)), LOD_NEAR, 'parked');
     return {
       add(x, y, z, heading, rand) {
         let r = rand() * totalWeight;
@@ -2391,7 +2424,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * clothes; each walks a lap of its block.
    */
   function buildPedestrians(cityBlocks, rand, parent) {
-    const walkers = [];
+    let walkers = [];
     for (const b of cityBlocks) {
       const w = b.width + SIDEWALK * 1.1;
       const d = b.depth + SIDEWALK * 1.1;
@@ -2401,6 +2434,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         walkers.push({ block: b, w, d, lap, p: rand() * lap, v: (0.7 + rand() * 0.6) * (rand() < 0.5 ? 1 : -1) });
       }
     }
+    if (quality.people < 1) walkers = walkers.filter((p, i) => keepAt(i, 0.5, quality.people));
     if (!walkers.length) return null;
     const blank = walkers.map(() => new THREE.Matrix4());
     const clothes = walkers.map(() => new THREE.Color(PEOPLE_COLORS[Math.floor(rand() * PEOPLE_COLORS.length)]));
@@ -2483,7 +2517,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     cam.updateProjectionMatrix();
 
     const maxTexture = renderer.capabilities.maxTextureSize || 4096;
-    const size = Math.min(extent > 220 ? 4096 : 2048, maxTexture);
+    const wanted = typeof quality.shadows === 'number' && quality.shadows > 0 ? quality.shadows : extent > 220 ? 4096 : 2048;
+    const size = Math.min(wanted, maxTexture);
     if (moon.shadow.mapSize.x !== size) {
       moon.shadow.mapSize.set(size, size);
       moon.shadow.map?.dispose();
@@ -2846,6 +2881,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const perf = { time: 0, frames: 0, fast: 0 };
   function applyQuality() {
     const { ratio, samples } = ladder[level];
+    setRenderScale(ratio, samples);
+  }
+  function setRenderScale(ratio, wantSamples) {
+    const samples = Math.min(wantSamples, renderer.capabilities.maxSamples || 4);
     for (const target of [composer.renderTarget1, composer.renderTarget2]) {
       if (target.samples !== samples) {
         target.samples = samples;
@@ -2860,6 +2899,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     }
   }
   function adaptQuality(raw, now) {
+    if (!quality.auto) return; // a fixed preset: the user chose
     if (raw > 0.25) {
       perf.time = 0; // tab was hidden or the page stalled: don't count it
       perf.frames = 0;
@@ -2886,6 +2926,51 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     } else {
       perf.fast = 0;
     }
+  }
+
+  /**
+   * Switches graphics preset (a key of QUALITY_PRESETS). Rebuilds the city
+   * when the share of trees, people or parked cars changes. Returns true if
+   * it rebuilt, so the caller can restore its highlight and selection.
+   */
+  function setQuality(name) {
+    const next = QUALITY_PRESETS[name];
+    if (!next) return false;
+    const prev = quality;
+    qualityName = name;
+    quality = next;
+
+    // Resolution and edge smoothing.
+    perf.time = perf.frames = perf.fast = 0;
+    if (next.auto) {
+      failedAt.fill(-Infinity);
+      level = ladder.length - 1;
+      applyQuality();
+    } else {
+      setRenderScale(Math.min(next.ratio, window.devicePixelRatio || 1), next.msaa);
+    }
+
+    // Shadows: switching the moon's shadow changes every lit material's
+    // shader, which three.js recompiles on its own.
+    const shadows = next.shadows !== 0;
+    renderer.shadowMap.enabled = shadows;
+    moon.castShadow = shadows;
+    if (city) fitShadowToCity(city.center, city.radius, city.bounds.maxHeight);
+    shadowFrames = 3;
+
+    bloom.enabled = next.bloom;
+    wetness.value = next.wet ? 1 : 0;
+    if (city) for (const g of city.glints) g.visible = next.streaks;
+
+    lodScale = next.lodNear / LOD_NEAR;
+    balconyDirty = true; // re-sort near and far models now
+
+    const rebuild = lastCity && (prev.trees !== next.trees || prev.people !== next.people || prev.parked !== next.parked);
+    if (rebuild) {
+      const { layout, interactive: wasInteractive, seed } = lastCity;
+      setCity(layout, { interactive: wasInteractive, animate: false, seed });
+    }
+    return !!rebuild;
   }
 
   renderer.setAnimationLoop(() => {
@@ -2961,6 +3046,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Public API -------------------------------------------------------------------
   return {
     setCity,
+    setQuality,
+    /** The current pixel ratio as a share of the screen's (1 = full sharpness). */
+    resolutionShare() {
+      return pixelRatio / (window.devicePixelRatio || 1);
+    },
     /** Resolves once the detailed models have loaded (or failed to). */
     ready: assetsReady,
     // Point the camera somewhere by hand (used for screenshots and debugging).
@@ -2972,7 +3062,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       return {
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
-        quality: `${level + 1}/${ladder.length}`,
+        preset: qualityName,
+        quality: quality.auto ? `${level + 1}/${ladder.length}` : 'fixed',
+        pixelRatio,
+        samples: composer.renderTarget1.samples,
+        shadows: renderer.shadowMap.enabled ? moon.shadow.mapSize.x : 0,
+        bloom: bloom.enabled,
+        wet: wetness.value,
+        glints: city ? city.glints.map((g) => g.visible) : [],
         lodItems: currentLods.map((l) => l.sets.reduce((n, set) => n + (set ? set.n : 0), 0)),
       };
     },

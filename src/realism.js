@@ -52,6 +52,10 @@ export function loadGroundTextures(renderer) {
  * and optionally wet patches: darker, glossy, mirror-like puddles.
  * opts: { scale (world units per tile), wet (0..1), bump (0..1), envMap }
  */
+// Scales every wet surface at once: 1 = wet night streets, 0 = dry (the
+// graphics settings switch it off on Low).
+export const wetness = { value: 1 };
+
 export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap = null, key = 'ground' } = {}) {
   if (envMap) {
     material.envMap = envMap;
@@ -64,6 +68,7 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
       uGroundRough: { value: set.rough },
       uGroundScale: { value: scale },
       uGroundWet: { value: wet },
+      uWetScale: wetness,
       uGroundBump: { value: bump },
     });
     shader.vertexShader = shader.vertexShader
@@ -91,6 +96,7 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
         uniform sampler2D uGroundRough;
         uniform float uGroundScale;
         uniform float uGroundWet;
+        uniform float uWetScale;
         uniform float uGroundBump;
         ${NOISE_GLSL}`
       )
@@ -99,14 +105,14 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
         `vec2 groundUv = vGroundWorld.xz / uGroundScale;
         // Two scales blended so the tiling doesn't show as a repeating grid.
         vec3 groundTex = mix(texture2D(uGroundMap, groundUv).rgb, texture2D(uGroundMap, groundUv * 0.23 + 0.31).rgb, 0.4);
-        float groundWet = rlPuddle(vGroundWorld.xz) * uGroundWet * step(0.5, vGroundUp);
+        float groundWet = rlPuddle(vGroundWorld.xz) * uGroundWet * uWetScale * step(0.5, vGroundUp);
         diffuseColor.rgb *= groundTex * mix(1.0, 0.45, groundWet);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `float roughnessFactor = roughness * mix(0.75, 1.15, texture2D(uGroundRough, groundUv).g);
         // Damp everywhere it's wet at all, mirror-smooth in the puddles.
-        roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, uGroundWet * step(0.5, vGroundUp));
+        roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, uGroundWet * uWetScale * step(0.5, vGroundUp));
         roughnessFactor = mix(roughnessFactor, 0.05, groundWet);`
       )
       .replace(
@@ -121,7 +127,7 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
         }`
       );
   };
-  material.customProgramCacheKey = () => `codecity-${key}-v1`;
+  material.customProgramCacheKey = () => `codecity-${key}-v2`;
   material.needsUpdate = true;
   return material;
 }
