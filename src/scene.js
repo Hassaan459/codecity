@@ -657,6 +657,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Building the city ------------------------------------------------------------
 
   function clearCity() {
+    showConnections();
     clearFolderLabel();
     const meshes = [];
     cityGroup.traverse((obj) => {
@@ -745,8 +746,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const beacons = buildRooftops(buildings, rand, lateGroup);
     buildStorefronts(buildings, rand, lateGroup);
-    const traffic = buildTraffic(roads, signals, rand, lateGroup);
-    const people = buildPedestrians(cityBlocks, rand, lateGroup);
+    const trafficGroup = new THREE.Group();
+    const peopleGroup = new THREE.Group();
+    lateGroup.add(trafficGroup, peopleGroup);
+    const traffic = buildTraffic(roads, signals, rand, trafficGroup);
+    const people = buildPedestrians(cityBlocks, rand, peopleGroup);
     const sky = buildSkyTraffic(center, downtown, radius, bounds.maxHeight, outskirts.reach, rand);
 
     const labels = buildLabels(districts, buildings, towers.centers);
@@ -763,8 +767,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       lateGroup,
       beacons: beacons || !!outskirts.bridge,
       traffic,
+      trafficGroup,
       signals,
       people,
+      peopleGroup,
       boats,
       sky,
       glints,
@@ -774,6 +780,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     city.roads = roads.edges;
     city.river = outskirts.river;
     changeExploration('orbit');
+    applyEffects();
 
     fitShadowToCity(center, radius, bounds.maxHeight);
     shadowFrames = 3;
@@ -1881,7 +1888,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     }
     update(0, 0);
-    return { update };
+    return { update, group };
   }
 
   /**
@@ -3019,7 +3026,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       camera.updateProjectionMatrix();
     }
     scene.fog.near = distance * 0.65 + radius * 0.32;
-    scene.fog.far = distance * 1.48 + radius * 2.6 + 105;
+    scene.fog.far = effects.atmosphere === false ? far * 2 : distance * 1.48 + radius * 2.6 + 105;
   }
 
   // --- Exploration ---------------------------------------------------------------
@@ -3139,6 +3146,46 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     controls.target.copy(p).addScaledVector(lookDirection, Math.max(10, city.radius * 0.14));
     camera.lookAt(controls.target);
   }
+
+  let effects = {};
+
+  function applyEffects() {
+    cloudCover.value = effects.clouds === false ? 0 : 1;
+    bloom.enabled = effects.bloom !== false && quality.bloom;
+    wetness.value = effects.reflections !== false && quality.wet ? 1 : 0;
+    if (!city) return;
+    city.trafficGroup.visible = effects.traffic !== false;
+    city.peopleGroup.visible = effects.people !== false;
+    if (city.sky) city.sky.group.visible = effects.atmosphere !== false;
+    for (const g of city.glints) g.visible = effects.reflections !== false && quality.streaks;
+  }
+
+  function showConnections(source, targets = []) {
+    if (!city) return;
+    if (city.connections) {
+      cityGroup.remove(city.connections);
+      city.connections.geometry.dispose();
+      city.connections.material.dispose();
+      city.connections = null;
+    }
+    if (!city.buildings[source] || !targets.length) return;
+    const roof = i => new THREE.Vector3(city.centers[i * 3],
+      city.buildings[i].height + SLAB_HEIGHT + 0.75, city.centers[i * 3 + 1]);
+    const from = roof(source);
+    const points = [];
+    for (const i of targets.slice(0, 40)) {
+      if (!city.buildings[i] || source === i) continue;
+      const to = roof(i);
+      const mid = from.clone().lerp(to, 0.5);
+      mid.y = Math.max(from.y, to.y) + Math.min(35, from.distanceTo(to) * 0.27);
+      const arc = new THREE.QuadraticBezierCurve3(from, mid, to).getPoints(24);
+      for (let k = 1; k < arc.length; k++) points.push(arc[k - 1], arc[k]);
+    }
+    city.connections = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
+      new THREE.LineBasicMaterial({ color: new THREE.Color(0.35, 1.9, 2.8), transparent: true, opacity: 0.85 }));
+    cityGroup.add(city.connections);
+  }
+
 
   const manualView = () => exploration === 'walk' || exploration === 'fly';
   window.addEventListener('keydown', event => {
@@ -3304,7 +3351,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Label decluttering -----------------------------------------------------------
   // Labels are ranked by file count; a label that would overlap a more
   // important one on screen fades out until there's room for it again.
-  const labelObstacles = ['repo-panel', 'legend', 'file-card', 'view-tools', 'repo-form', 'graphics-panel', 'explore-tools']
+  const labelObstacles = ['repo-panel', 'legend', 'file-card', 'view-tools', 'repo-form', 'graphics-panel', 'explore-tools', 'city-tools']
     .map(id => document.getElementById(id));
   function declutterLabels(width, height) {
     if (!city?.labels?.length) return;
@@ -3454,9 +3501,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     if (city) fitShadowToCity(city.center, city.radius, city.bounds.maxHeight);
     shadowFrames = 3;
 
-    bloom.enabled = next.bloom;
-    wetness.value = next.wet ? 1 : 0;
-    if (city) for (const g of city.glints) g.visible = next.streaks;
+    applyEffects();
 
     lodScale = next.lodNear / LOD_NEAR;
     balconyDirty = true; // re-sort near and far models now
@@ -3514,14 +3559,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
       updateSignals(now);
       if (grown && !reducedMotion) {
-        city.traffic?.update(delta, now);
-        city.people?.update(delta);
+        if (effects.traffic !== false) city.traffic?.update(delta, now);
+        if (effects.people !== false) city.people?.update(delta);
         city.boats?.update(delta, now);
       }
       // A slow, soft glow rather than a flash: hundreds of beacons blinking
       // together made the whole skyline strobe.
       if (city.beacons) beaconMaterial.color.lerpColors(beaconOff, beaconOn, 0.5 + 0.5 * Math.sin(now * 1.2));
-      if (city.sky) city.sky.update(now, reducedMotion ? 0 : delta);
+      if (city.sky && effects.atmosphere !== false) city.sky.update(now, reducedMotion ? 0 : delta);
     }
 
     // Raycasting thousands of instances is the costliest per-frame job, so
@@ -3638,9 +3683,74 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       labelRenderer.domElement.classList.toggle('is-off', !value);
     },
     areLabelsVisible: () => labelsWanted,
-    screenshot() {
-      composer.render(0);
-      return renderer.domElement.toDataURL('image/png');
+    showConnections,
+    setEffects(value) { effects = value; applyEffects(); },
+    viewLink() {
+      const v = currentView();
+      const values = manualView() ? [...camera.position, yaw, pitch] : [...v.target, v.radius, v.polar, v.azimuth];
+      return (manualView() ? 'f,' : '') + values.map(n => n.toFixed(3)).join(',');
+    },
+    restoreView(raw) {
+      if (!city || !raw || raw.length > 140) return false;
+      const values = raw.split(',');
+      const free = values[0] === 'f';
+      if (free) values.shift();
+      const coords = values.map(Number);
+      if (coords.length !== (free ? 5 : 6) || values.some(v => !v.trim()) ||
+          coords.some(v => !Number.isFinite(v) || Math.abs(v) > 100000)) return false;
+      const [x, y, z, a, b, c] = coords;
+      if (free) {
+        changeExploration('fly');
+        const margin = DISTRICT_GAP * 2;
+        const { bounds } = city;
+        camera.position.set(THREE.MathUtils.clamp(x, bounds.minX - margin, bounds.maxX + margin),
+          THREE.MathUtils.clamp(y, 1.8, bounds.maxHeight + city.radius * 4 + 100),
+          THREE.MathUtils.clamp(z, bounds.minZ - margin, bounds.maxZ + margin));
+        yaw = a;
+        pitch = THREE.MathUtils.clamp(b, -1.42, 1.42);
+        resolveCameraCollision();
+        exploreFrame(0, clock.getElapsedTime());
+      } else {
+        changeExploration('orbit');
+        flyTo({ target: new THREE.Vector3(x,y,z), radius: THREE.MathUtils.clamp(a, 6, controls.maxDistance),
+          polar: THREE.MathUtils.clamp(b, 0.02, 1.44), azimuth: c }, 0);
+      }
+      return true;
+    },
+    captureStream() { return renderer.domElement.captureStream?.(30); },
+    screenshot({ highRes = false, brand = '' } = {}) {
+      const source = renderer.domElement;
+      const previousRatio = pixelRatio;
+      try {
+        if (highRes) {
+          const limit = Math.min(3840, renderer.capabilities.maxTextureSize);
+          const ratio = Math.min(2.5, limit / Math.max(viewWidth, viewHeight));
+          renderer.setPixelRatio(ratio);
+          composer.setPixelRatio(ratio);
+        }
+        composer.render(0);
+        if (!brand) return source.toDataURL('image/png');
+        const output = document.createElement('canvas');
+        output.width = source.width;
+        output.height = source.height;
+        const ctx = output.getContext('2d');
+        ctx.drawImage(source, 0, 0);
+        const size = Math.max(13, output.width * 0.018);
+        const inset = size * 0.85;
+        ctx.font = `600 ${size}px system-ui`;
+        const caption = `CodeCity  ·  ${brand}`;
+        const width = Math.min(ctx.measureText(caption).width + inset * 2, output.width - inset * 2);
+        ctx.fillStyle = '#101827e8';
+        ctx.fillRect(inset, output.height - inset - size * 2, width, size * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fillText(caption, inset * 2, output.height - inset - size * 0.63, width - 2 * inset);
+        return output.toDataURL('image/png');
+      } finally {
+        if (highRes) {
+          renderer.setPixelRatio(previousRatio);
+          composer.setPixelRatio(previousRatio);
+        }
+      }
     },
   };
 }

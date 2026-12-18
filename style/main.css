@@ -1344,3 +1344,19 @@ body.is-landing .loader {
 }
 #file-suggestions li:hover, #file-suggestions li[aria-selected="true"] { background: #2b3954; }
 .district-label--nested { background: #192b46eb; font-size: 0.73rem; }
+
+.tool-link { border: 0; background: transparent; color: #ffc462; font: inherit; font-size: .83rem; padding: 6px 0; text-align: left; cursor: pointer; }
+.tool-link:hover { text-decoration: underline; }
+.tools-heading, .tool-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tool-actions { flex-wrap: wrap; margin: 6px 0 12px; }
+#city-tools { width: min(328px, calc(100vw - 32px)); max-height: calc(100dvh - 164px); padding: 16px; scrollbar-width: thin; }
+#city-tools .btn { padding: 8px 10px; font-size: .79rem; }
+#city-tools summary { cursor: pointer; padding: 8px 0; }
+#city-tools input[type=checkbox] { accent-color: #ffb443; }
+#manual-link { width: 100%; }
+#export-preview :is(img, video) { width: 100%; max-height: 170px; object-fit: contain; border-radius: 6px; }
+#scene-settings label { padding: 3px 0; }
+#scene-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.snapshot-note { font-size: .77rem; color: #bccae1; line-height: 1.4; overflow-wrap: anywhere; }
+#snapshot-note { color: #ffc462; }
+#city-tools [hidden], #snapshot-note[hidden] { display: none; }

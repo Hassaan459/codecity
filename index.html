@@ -72,6 +72,8 @@
     <p class="repo-panel__warn" id="truncated-note" hidden>
       This repository is very large, so GitHub sent only part of its file list. Some files are missing from the city.
     </p>
+    <button class="tool-link" id="open-tools" aria-controls="city-tools" aria-expanded="false">History, sharing &amp; exports ↗</button>
+    <p id="snapshot-note" class="snapshot-note" hidden></p>
     <details class="file-view">
       <summary>File view and folders</summary>
       <label><input type="checkbox" id="source-only" /> Source only</label>
@@ -112,6 +114,8 @@
     <p class="file-card__path" id="file-path"></p>
     <p class="file-card__size" id="file-size"></p>
     <p class="file-card__size" id="file-district"></p>
+    <button class="tool-link" id="imports">Show imports</button>
+    <p class="snapshot-note" id="import-note" role="status"></p>
     <div class="file-card__actions">
       <button type="button" class="btn btn--ghost" id="file-zoom">Fly to building</button>
       <a class="btn" id="file-open" target="_blank" rel="noopener">Open on GitHub</a>
@@ -159,6 +163,50 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M0 1.146C0 .513.526 0 1.175 0h13.65C15.474 0 16 .513 16 1.146v13.708c0 .633-.526 1.146-1.175 1.146H1.175C.526 16 0 15.487 0 14.854zm4.943 12.248V6.169H2.542v7.225zm-1.2-8.212c.837 0 1.358-.554 1.358-1.248-.015-.709-.52-1.248-1.342-1.248S2.4 3.226 2.4 3.934c0 .694.521 1.248 1.327 1.248zm4.908 8.212V9.359c0-.216.016-.432.08-.586.173-.431.568-.878 1.232-.878.869 0 1.216.662 1.216 1.634v3.865h2.401V9.25c0-2.22-1.184-3.252-2.764-3.252-1.274 0-1.845.7-2.165 1.193v.025h-.016l.016-.025V6.169h-2.4c.03.678 0 7.225 0 7.225z"/></svg>
     </a>
   </nav>
+
+  <section class="panel city-options" id="city-tools" aria-label="City tools" hidden>
+    <div class="tools-heading"><strong>City tools</strong><button class="tool-link" id="close-tools">Close</button></div>
+    <label for="snapshot">History</label>
+    <select id="snapshot">
+      <option value="0">Current branch</option>
+      <option value="7">7 days ago</option>
+      <option value="30">30 days ago</option>
+      <option value="180">180 days ago</option>
+      <option value="365">1 year ago</option>
+    </select>
+    <p class="snapshot-note">Samples the last commit on or before each date. Up to two GitHub requests per sample.</p>
+    <p id="history-status" role="status"></p>
+    <div class="tool-actions">
+      <button class="btn btn--ghost" id="copy-view">Copy view link</button>
+      <button class="btn btn--ghost" id="copy-file">Copy file link</button>
+    </div>
+    <input type="text" id="manual-link" aria-label="Link to copy" readonly hidden />
+    <label><input type="checkbox" id="brand-shot" /> Include repository name in PNG</label>
+    <div class="tool-actions">
+      <button class="btn btn--ghost" id="large-shot">High-res PNG</button>
+      <button class="btn btn--ghost" id="tour-video">Record tour</button>
+    </div>
+    <p id="export-status" role="status"></p>
+    <div id="export-preview" hidden>
+      <a id="save-export" class="tool-link" download>Save again</a>
+      <img id="image-preview" alt="Exported city" hidden />
+      <video id="video-preview" controls playsinline hidden></video>
+    </div>
+    <details>
+      <summary>Scene settings</summary>
+      <div id="scene-settings">
+        <label><input type="checkbox" value="traffic" /> Traffic</label>
+        <label><input type="checkbox" value="people" /> Pedestrians</label>
+        <label><input type="checkbox" value="clouds" /> Clouds</label>
+        <label><input type="checkbox" value="labels" /> Labels</label>
+        <label><input type="checkbox" value="atmosphere" /> Haze &amp; aircraft</label>
+        <label><input type="checkbox" value="bloom" /> Bloom</label>
+        <label><input type="checkbox" value="reflections" /> Wet surfaces</label>
+      </div>
+      <p class="snapshot-note">Graphics quality also limits these effects.</p>
+      <button class="tool-link" id="reset-scene">Reset scene settings</button>
+    </details>
+  </section>
 
   <section class="panel city-options" id="explore-tools" aria-label="Explore the city" hidden>
     <label for="explore-mode">Camera</label>

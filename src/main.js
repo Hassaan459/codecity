@@ -166,6 +166,7 @@ function showGraphicsStatus() {
 
 let graphicsTimer = 0;
 function setGraphicsOpen(open) {
+  if (open) setToolsOpen(false);
   els.graphicsPanel.hidden = !open;
   els.btnGraphics.setAttribute('aria-expanded', String(open));
   clearInterval(graphicsTimer);
@@ -193,6 +194,7 @@ els.graphicsList.addEventListener('change', (event) => {
   }
   const rebuilt = city.setQuality(value);
   if (rebuilt && state.current) {
+    clearImports();
     // The city was rebuilt with more or fewer trees, people and cars:
     // put back what the user had picked out.
     applyFilters();
@@ -242,6 +244,7 @@ function setMode(mode) {
 }
 
 function showLanding() {
+  resetExtras();
   cancelRequest();
   setMode('landing');
   state.current = null;
@@ -326,6 +329,9 @@ async function generate(raw, { push = true } = {}) {
     return;
   }
 
+  historyRequest?.abort();
+  historyPicker.disabled = false;
+  historyPicker.value = historyPicker.dataset.applied || '0';
   state.abort?.abort();
   const abort = new AbortController();
   state.abort = abort;
@@ -350,7 +356,10 @@ async function generate(raw, { push = true } = {}) {
       throw new Error(`${data.fullName} has no files CodeCity can draw.`);
     }
 
+    resetExtras();
+    latestData = data;
     enterExplore(data, layout);
+    if (!push) await followLink(new URLSearchParams(location.search), id);
     if (push) {
       const url = `${location.pathname}?repo=${encodeURIComponent(data.fullName).replace('%2F', '/')}`;
       history.pushState({ repo: data.fullName }, '', url);
@@ -411,9 +420,12 @@ function renderRepoPanel(data, layout) {
   els.repoName.textContent = data.fullName;
   els.repoName.href = data.htmlUrl;
   els.repoDesc.textContent = data.description;
+  const snapshotNote = $('snapshot-note');
+  snapshotNote.hidden = !data.revision;
+  snapshotNote.textContent = data.revision ? 'Snapshot · ' + new Date(data.snapshotDate).toLocaleDateString() + ' · ' + data.revision.slice(0, 7) : '';
   const branch = $('repo-branch');
-  branch.textContent = data.branch;
-  branch.href = `${data.htmlUrl}/tree/${encodeURIComponent(data.branch)}`;
+  branch.textContent = data.revision ? data.revision.slice(0, 7) : data.branch;
+  branch.href = `${data.htmlUrl}/tree/${encodeURIComponent(data.revision || data.branch)}`;
   els.statFiles.textContent = formatNumber(layout.buildings.length);
   els.statDistricts.textContent = formatNumber(layout.districts.length);
   els.statSize.textContent = formatBytes(layout.buildings.reduce((sum, b) => sum + b.size, 0));
@@ -694,7 +706,9 @@ function openCard(index) {
   const { data, layout } = state.current;
   const b = layout.buildings[index];
   const info = LANGUAGES[b.lang] || LANGUAGES.other;
+  clearImports();
   state.selected = index;
+  $('copy-file').disabled = false;
 
   els.cardSwatch.style.setProperty('--swatch', info.color);
   els.cardLang.textContent = info.label;
@@ -703,7 +717,7 @@ function openCard(index) {
   $('file-district').textContent = `District · ${layout.districts[b.district]?.name || 'Repository root'}`;
   els.cardSize.textContent = b.size >= 1024 ? `${formatBytes(b.size)} (${formatNumber(b.size)} bytes)` : `${formatNumber(b.size)} bytes`;
   const encodedPath = b.path.split('/').map(encodeURIComponent).join('/');
-  els.cardOpen.href = `${data.htmlUrl}/blob/${encodeURIComponent(data.branch)}/${encodedPath}`;
+  els.cardOpen.href = `${data.htmlUrl}/blob/${encodeURIComponent(data.revision || data.branch)}/${encodedPath}`;
 
   // Restart the entrance animation when switching between files.
   els.card.hidden = true;
@@ -713,6 +727,8 @@ function openCard(index) {
 }
 
 function closeCard({ deselect = true } = {}) {
+  clearImports();
+  $('copy-file').disabled = true;
   state.selected = null;
   els.card.hidden = true;
   if (deselect) city?.select(null);
@@ -752,19 +768,11 @@ els.btnRotate.addEventListener('click', () => {
 });
 
 els.btnLabels.addEventListener('click', () => {
-  state.labels = !state.labels;
-  city.setLabelsVisible(state.labels);
-  setPressed(els.btnLabels, state.labels);
+  preferences.labels = !state.labels;
+  applyPreferences(true);
 });
 
-els.btnShot.addEventListener('click', () => {
-  const url = city.screenshot();
-  const link = document.createElement('a');
-  const name = state.current ? state.current.data.fullName.replace('/', '-') : 'city';
-  link.download = `codecity-${name}.png`;
-  link.href = url;
-  link.click();
-});
+els.btnShot.addEventListener('click', () => saveImage(false));
 
 const cameraPanel = $('explore-tools');
 const cameraToggle = $('btn-explore');
@@ -774,6 +782,7 @@ const exitExploration = $('exit-exploration');
 const cameraStatus = $('camera-status');
 
 function setCameraOpen(open) {
+  if (open) setToolsOpen(false);
   cameraPanel.hidden = !open;
   cameraToggle.setAttribute('aria-expanded', String(open));
 }
@@ -785,6 +794,7 @@ cameraToggle.addEventListener('click', () => {
   else if (city.explorationMode() !== 'orbit') city.setExploration('orbit');
 });
 city?.onExplorationChange(mode => {
+  if (mode !== 'tour') stopRecording();
   cameraMode.value = mode;
   moveTools.hidden = !['walk', 'fly'].includes(mode);
   exitExploration.hidden = mode === 'orbit';
@@ -893,6 +903,11 @@ window.addEventListener('popstate', () => {
 document.addEventListener('keydown', (event) => {
   // Text boxes only: a focused radio button (graphics panel) isn't typing.
   const typing = event.target instanceof HTMLInputElement && !['radio', 'checkbox'].includes(event.target.type);
+  if (event.key === 'Escape' && !toolsPanel.hidden) {
+    setToolsOpen(false);
+    $('open-tools').focus();
+    return;
+  }
   if (event.key === 'Escape' && city && city.explorationMode() !== 'orbit') {
     city.setExploration('orbit');
     cameraMode.focus();
@@ -915,6 +930,319 @@ document.addEventListener('keydown', (event) => {
   if (event.key === '/' && !typing && state.mode === 'explore') {
     event.preventDefault();
     els.findInput.focus();
+  }
+});
+
+// Optional tools load repository history and source only on request.
+const toolsPanel = $('city-tools');
+const historyPicker = $('snapshot');
+const historyStatus = $('history-status');
+const exportStatus = $('export-status');
+const videoButton = $('tour-video');
+const settings = [...$('scene-settings').querySelectorAll('input')];
+let preferences = {};
+let latestData;
+let historyRequest;
+let importRequest;
+let recording;
+let linkedRevision;
+
+function setToolsOpen(open) {
+  toolsPanel.hidden = !open;
+  $('open-tools').setAttribute('aria-expanded', String(open));
+  if (open) {
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+    $('close-tools').focus();
+  }
+}
+
+$('open-tools').addEventListener('click', () => setToolsOpen(toolsPanel.hidden));
+$('close-tools').addEventListener('click', () => {
+  setToolsOpen(false);
+  $('open-tools').focus();
+});
+
+function applyPreferences(save) {
+  for (const input of settings) input.checked = preferences[input.value] !== false;
+  state.labels = preferences.labels !== false;
+  setPressed(els.btnLabels, state.labels);
+  city?.setEffects(preferences);
+  if (state.mode === 'explore') city?.setLabelsVisible(state.labels);
+  if (save) {
+    try { localStorage.setItem('codecity.scene', JSON.stringify(preferences)); }
+    catch { exportStatus.textContent = 'Settings apply to this visit only.'; }
+  }
+}
+
+try {
+  const saved = JSON.parse(localStorage.getItem('codecity.scene'));
+  for (const input of settings) if (saved?.[input.value] === false) preferences[input.value] = false;
+} catch { /* Storage is optional. */ }
+applyPreferences(false);
+$('scene-settings').addEventListener('change', event => {
+  preferences[event.target.value] = event.target.checked;
+  applyPreferences(true);
+});
+$('reset-scene').addEventListener('click', () => {
+  preferences = {};
+  applyPreferences(true);
+});
+
+function clearImports() {
+  importRequest?.abort();
+  importRequest = null;
+  city?.showConnections();
+  $('import-note').textContent = '';
+  $('imports').textContent = 'Show imports';
+}
+
+$('imports').addEventListener('click', async () => {
+  if (importRequest) return clearImports();
+  const { data, layout } = state.current;
+  const index = state.selected;
+  const file = layout.buildings[index];
+  const request = importRequest = new AbortController();
+  const note = $('import-note');
+  $('imports').textContent = 'Hide imports';
+  note.textContent = 'Reading source…';
+  try {
+    const { supportedSource, fileImports } = await import('./repo-extras.js');
+    if (request.signal.aborted) return;
+    if (!supportedSource(file.path)) {
+      note.textContent = 'Import links support JavaScript and TypeScript files, including JSX and TSX.';
+      return;
+    }
+    const paths = new Map(layout.buildings.map((b, i) => [b.path, i]));
+    const result = await fileImports(data, file, paths, request.signal);
+    if (request.signal.aborted) return;
+    const indices = result.targets.map(path => paths.get(path)).filter(i => i !== index);
+    city.showConnections(index, indices);
+    note.textContent = `${Math.min(indices.length, 40)} of ${indices.length} links drawn · ${result.unresolved} unresolved. Approximate scan of literal relative imports in visible files.`;
+  } catch (error) {
+    if (request.signal.aborted) return;
+    clearImports();
+    note.textContent = error.message;
+  }
+});
+
+function resetExtras() {
+  historyRequest?.abort();
+  historyRequest = null;
+  stopRecording();
+  clearImports();
+  setToolsOpen(false);
+  clearPreview();
+  latestData = null;
+  linkedRevision?.remove();
+  linkedRevision = null;
+  historyPicker.value = '0';
+  historyPicker.dataset.applied = '0';
+  historyPicker.disabled = false;
+  historyStatus.textContent = '';
+  $('manual-link').hidden = true;
+  exportStatus.textContent = videoAvailability();
+}
+
+async function changeSnapshot(value) {
+  historyRequest?.abort();
+  const request = historyRequest = new AbortController();
+  const previous = state.current.data;
+  if (state.abort && !value.match(/^[a-f0-9]{40}$/)) {
+    historyPicker.value = historyPicker.dataset.applied || '0';
+    return false;
+  }
+  historyStatus.textContent = 'Finding the nearest commit…';
+  historyPicker.disabled = true;
+  try {
+    const next = value === '0' ? latestData :
+      await (await import('./repo-extras.js')).snapshot(latestData, value.length === 40 ? value : Number(value), request.signal);
+    if (request.signal.aborted) return false;
+    if (!next) throw new Error('No commit was found that far back. Try a more recent sample.');
+    const before = new Map(previous.tree.filter(e => e.type === 'blob').map(e => [e.path, e.size]));
+    let added = 0, resized = 0;
+    for (const entry of next.tree) {
+      if (entry.type !== 'blob') continue;
+      if (!before.has(entry.path)) added++;
+      else if (before.get(entry.path) !== entry.size) resized++;
+      before.delete(entry.path);
+    }
+    const layout = computeLayout(next.tree, { seed: next.fullName });
+    if (!layout.buildings.length) throw new Error('This commit has no files to display.');
+    enterExplore(next, layout);
+    historyPicker.value = value;
+    historyPicker.dataset.applied = value;
+    const partial = next.truncated || previous.truncated ? 'Partial trees. ' : '';
+    const date = next.revision ? new Date(next.snapshotDate).toLocaleString() : 'Current branch';
+    historyStatus.textContent = `${date}. ${partial}Compared with the previous tree, ${added} added, ${before.size} removed, ${resized} changed size. All files shown.`;
+    return true;
+  } catch (error) {
+    if (request.signal.aborted) return false;
+    historyPicker.value = historyPicker.dataset.applied || '0';
+    historyStatus.textContent = error.message;
+    return false;
+  } finally {
+    if (historyRequest === request) historyPicker.disabled = false;
+  }
+}
+
+historyPicker.addEventListener('change', () => changeSnapshot(historyPicker.value));
+
+function makeLink(file) {
+  const url = new URL(location.pathname, location.origin);
+  const { data, layout } = state.current;
+  url.searchParams.set('repo', data.fullName);
+  if (data.revision) url.searchParams.set('rev', data.revision);
+  if ($('source-only').checked) url.searchParams.set('source', '1');
+  for (const option of $('file-excludes').querySelectorAll(':checked')) url.searchParams.append('hide', option.value);
+  if (file) url.searchParams.set('file', layout.buildings[state.selected].path);
+  else url.searchParams.set('view', city.viewLink());
+  return url.href;
+}
+
+async function copyLink(file) {
+  const link = makeLink(file);
+  $('manual-link').hidden = true;
+  try {
+    await navigator.clipboard.writeText(link);
+    exportStatus.textContent = file ? 'File link copied.' : 'View link copied.';
+  } catch {
+    const field = $('manual-link');
+    field.hidden = false;
+    field.value = link;
+    field.select();
+    exportStatus.textContent = 'Copy the selected link.';
+  }
+}
+
+$('copy-view').addEventListener('click', () => copyLink(false));
+$('copy-file').addEventListener('click', () => copyLink(true));
+
+async function followLink(params, id) {
+  const revision = params.get('rev');
+  if (revision) {
+    if (!/^[a-f0-9]{40}$/.test(revision)) return showError('Invalid snapshot link. Showing the current branch.');
+    linkedRevision = new Option('Linked commit', revision);
+    historyPicker.add(linkedRevision);
+    const restored = await changeSnapshot(revision);
+    if (id !== state.requestId) return;
+    if (!restored) return showError(historyStatus.textContent + ' Showing the current branch.');
+  }
+  const hidden = params.getAll('hide');
+  const sourceOnly = params.get('source') === '1';
+  if (sourceOnly || hidden.length) {
+    const data = state.current.data;
+    const tree = filterTree(data.tree, { sourceOnly, excludes: new Set(hidden) });
+    if (tree.length) {
+      $('source-only').checked = sourceOnly;
+      for (const input of $('file-excludes').querySelectorAll('input')) input.checked = hidden.includes(input.value);
+      enterExplore(data, computeLayout(tree, { seed: data.fullName }), { preserveFileView: true, total: state.current.total });
+    } else showError('Shared filters hide all files. Showing the full city.');
+  }
+  if (params.has('file')) {
+    const i = state.current.layout.buildings.findIndex(b => b.path === params.get('file'));
+    if (i === -1) showError('The shared file is missing, renamed or hidden. Showing the whole city.');
+    else focusFile(i);
+  } else if (params.has('view')) {
+    if (!city.restoreView(params.get('view'))) showError('Invalid camera coordinates. Showing the whole city.');
+    else if (city.explorationMode() === 'fly') setCameraOpen(true);
+  }
+}
+
+function clearPreview() {
+  const link = $('save-export');
+  if (link.href.startsWith('blob:')) URL.revokeObjectURL(link.href);
+  link.removeAttribute('href');
+  $('image-preview').removeAttribute('src');
+  const video = $('video-preview');
+  if (video.hasAttribute('src')) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  $('export-preview').hidden = true;
+}
+
+function download(url, suffix) {
+  clearPreview();
+  const link = $('save-export');
+  const image = suffix.endsWith('.png');
+  link.href = url;
+  link.download = 'codecity-' + suffix;
+  $('export-preview').hidden = false;
+  $('image-preview').hidden = !image;
+  $('video-preview').hidden = image;
+  $(image ? 'image-preview' : 'video-preview').src = url;
+  link.click();
+}
+
+function saveImage(highRes) {
+  try {
+    const name = state.current.data.fullName;
+    const url = city.screenshot({ highRes, brand: $('brand-shot').checked ? name : '' });
+    if (!url.startsWith('data:image/png')) throw new Error();
+    download(url, name.replace('/', '-') + '.png');
+    exportStatus.textContent = 'PNG prepared.';
+  } catch {
+    showError('Image capture failed. Try the standard camera button or reduce the window size.');
+  }
+}
+
+$('large-shot').addEventListener('click', () => saveImage(true));
+
+function videoAvailability() {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+    videoButton.disabled = true;
+    return 'Video recording is unavailable in this browser.';
+  }
+  return 'Records up to 15 seconds of the 3D tour.';
+}
+
+function stopRecording() {
+  if (recording?.state === 'recording') recording.stop();
+}
+
+videoButton.addEventListener('click', () => {
+  if (recording) return stopRecording();
+  let stream;
+  try {
+    stream = city.captureStream();
+    if (!stream) throw new Error();
+    const recorder = new MediaRecorder(stream);
+    const repo = latestData;
+    const name = state.current.data.fullName.replace('/', '-');
+    const chunks = [];
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    recorder.onerror = () => { exportStatus.textContent = 'The browser could not encode this video.'; };
+    recorder.onstop = () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach(track => track.stop());
+      recording = null;
+      videoButton.textContent = 'Record tour';
+      if (repo !== latestData) return;
+      if (city.explorationMode() === 'tour') city.setExploration('orbit');
+      if (!chunks.length) {
+        exportStatus.textContent = 'No frames recorded. Try again with the tab visible.';
+        return;
+      }
+      const url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
+      download(url, name + (recorder.mimeType.includes('mp4') ? '.mp4' : '.webm'));
+      exportStatus.textContent = 'Tour video prepared.';
+    };
+    if (!city.setExploration('tour')) {
+      stream.getTracks().forEach(track => track.stop());
+      exportStatus.textContent = 'Turn off reduced motion to record an animated tour.';
+      return;
+    }
+    recorder.start();
+    recording = recorder;
+    videoButton.textContent = 'Stop and save';
+    exportStatus.textContent = 'Recording the tour…';
+    const timer = setTimeout(stopRecording, 15000);
+  } catch {
+    stream?.getTracks().forEach(track => track.stop());
+    if (city.explorationMode() === 'tour') city.setExploration('orbit');
+    exportStatus.textContent = 'This browser could not start recording. PNG export is available.';
   }
 });
 

@@ -63,7 +63,7 @@ export async function fetchRepoData(owner, repo, { signal } = {}) {
   return result;
 }
 
-async function githubFetch(url, { owner, repo, signal, isTree = false }) {
+export async function githubFetch(url, { owner, repo, signal, isTree = false }) {
   let response;
   // Retry once on a network failure: brief blips are common on mobile and
   // shouldn't send the visitor back to an error message.
