@@ -14,6 +14,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DISTRICT_GAP } from './layout.js';
+import { FACADES, planArchitecture } from './architecture.js';
 import { planOutskirts } from './outskirts.js';
 import { buildRoadGraph, laneOffsets } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } from './traffic.js';
@@ -70,17 +71,7 @@ const DASH_LENGTH = 2.2;
 const DASH_GAP = 2.4;
 const DASH_WIDTH = 0.26;
 const GROW_DURATION = 0.9; // seconds for one building to rise
-// Tower facades, picked by seed % 4: office grid, glass curtain wall,
-// residential and ribbon windows. Window cells are col x row world units;
-// open is the window inside a cell (x0, y0, x1, y1, as fractions). The
-// shader paints from this table and the ledges and balconies are placed from
-// it, so they line up. Rows of windows start FLOOR0 above the ground.
-const FACADES = [
-  { col: 0.9, row: 1.1, open: [0.2, 0.3, 0.8, 0.82] },
-  { col: 1.5, row: 1.05, open: [0.04, 0.12, 0.96, 0.96] },
-  { col: 1.15, row: 1.2, open: [0.27, 0.22, 0.73, 0.8] },
-  { col: 2.6, row: 1.0, open: [0.03, 0.3, 0.97, 0.76] },
-];
+// The facade shader and the ledge and balcony instances share a floor grid.
 const FLOOR0 = 0.95;
 const BALCONY_NEAR = 170; // balconies are drawn only this close to the camera
 const MAX_BALCONIES = 16000;
@@ -672,6 +663,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     renderer.domElement.style.cursor = '';
 
     const { buildings, districts, cityBlocks = [], parks, pockets = [], trees: seamTrees = [], streets, bounds, anchor } = layout;
+    // A cached version of the layout module can outlive a site update.
+    if (buildings.length && buildings[0].architecture == null) {
+      planArchitecture(buildings, districts, seed.toLowerCase());
+    }
     bakeLights = [];
     const rand = mulberry32(hashString(seed));
     const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
@@ -2213,7 +2208,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const cx = b.x + b.width / 2;
       const cz = b.y + b.depth / 2;
       const delay = (Math.hypot(cx - downtown.x, cz - downtown.z) / maxDist) * spread + rand() * 0.3;
-      const seed = Math.floor(rand() * 97); // integer: rounded again in the shader
+      const kind = b.architecture;
+      const seed = Math.floor(rand() * 97) * FACADES.length + kind;
 
       centers[i * 3] = cx;
       centers[i * 3 + 1] = cz;
@@ -2227,9 +2223,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       buildingInst[i * 2] = k;
       buildingInst[i * 2 + 1] = tiers.length;
       ledgeOf[i * 2] = ledges.length;
-      const style = FACADES[seed % 4];
+      const style = FACADES[kind];
       const heading = b.heading || 0;
-      const stone = new THREE.Color(tmpColor).lerp(LEDGE_TINT, 0.75);
+      const stone = new THREE.Color(tmpColor).lerp(LEDGE_TINT, kind === 7 ? 0.25 : 0.52);
       const ledge = (y, h, w, d, lip) => {
         ledges.push(placeMatrix(cx, y, cz, w + lip, h, d + lip, heading));
         ledgeColors.push(stone);
@@ -2247,9 +2243,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           const lip = Math.min(0.22, 0.04 * Math.min(w, d) + 0.06);
           ledge(y1 - 0.06, 0.32, w, d, lip);
           // A projecting cornice just under it on masonry-style towers.
-          if (seed % 4 !== 1 && y1 - y0 > 3) ledge(y1 - 0.42, 0.12, w, d, lip + 0.14);
+          if (![1, 4].includes(kind) && y1 - y0 > 3) ledge(y1 - 0.42, 0.12, w, d, lip + 0.14);
           // Belt courses every few floors, on the floor lines.
-          if ((seed % 4 === 0 || seed % 4 === 2) && y1 - y0 > 5) {
+          if ((kind === 0 || kind === 2 || kind === 5) && y1 - y0 > 5) {
             const every = 3 + (seed % 3);
             for (let f = every; FLOOR0 + f * style.row < y1 - 1.2; f += every) {
               const y = FLOOR0 + f * style.row;
@@ -2259,7 +2255,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           // Shopfront cornice over the ground floor.
           if (start === 0) ledge(FLOOR0 - 0.08, 0.09, w, d, 0.2);
         }
-        if (start === 0 && seed % 4 === 2) addBalconies(b, i, w, d, y0, y1, style, cx, cz, heading);
+        if (start === 0 && kind === 2) addBalconies(b, i, w, d, y0, y1, style, cx, cz, heading);
         mesh.setColorAt(k, tmpColor);
         delays[k] = delay;
         seeds[k] = seed;
@@ -2366,8 +2362,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const cz = b.y + b.depth / 2;
       const roof = SLAB_HEIGHT + b.height;
 
-      if (withAntenna.has(i)) {
-        if (b.height > 24 && rw > 2.4 && rand() < 0.6) {
+      if (withAntenna.has(i) || b.architecture === 7) {
+        if (b.architecture === 7 || (b.height > 24 && rw > 2.4 && rand() < 0.6)) {
           // A stepped crown and spire on the very tallest.
           const h = Math.min(16, 4 + b.height * 0.22);
           spires.push(placeMatrix(cx, roof, cz, rw * 0.9, h, rd * 0.9, b.heading || 0));
@@ -2391,7 +2387,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         bulkheads.push(placeMatrix(x, roof, z, w, h, d, b.heading || 0));
         bulkheads.push(placeMatrix(x, roof + h, z, w + 0.08, 0.07, d + 0.08, b.heading || 0));
       }
-      if (rand() < 0.3) {
+      if ((b.architecture === 2 || b.architecture === 5) && rand() < 0.55) {
         // Water towers on legs, like on old city roofs.
         const r = Math.min(rw, rd) * (0.2 + rand() * 0.1);
         const [x, z] = place(r, r);
@@ -2431,7 +2427,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const signs = [];
     const signC = [];
     for (const b of buildings) {
-      if (!b.front || b.height > 30 || b.width < 2.2 || rand() > 0.45) continue;
+      if (!b.front || b.height > 30 || b.width < 2.2 || b.architecture === 4) continue;
+      if (b.architecture !== 6 && rand() > 0.35) continue;
       // In the building's own frame: the face is at +-depth/2, +1 towards +z.
       const out = b.front;
       const face = (out * b.depth) / 2;
@@ -3472,10 +3469,12 @@ function createBuildingMaterials(uniforms) {
           // Roofs: gravel grey with a hint of the building's colour, and a
           // little blotchiness so they don't read as flat paint.
           float grit = cityHash(floor(vCityPos.xz * 1.7)) * 0.5 + cityHash(floor(vCityPos.xz * 0.6) + 3.1) * 0.5;
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.085, 0.09, 0.105), 0.78) * (0.88 + 0.22 * grit);
+          vec3 roofTint = diffuseColor.rgb;
+          diffuseColor.rgb = mix(roofTint, vec3(0.085, 0.09, 0.105), 0.58) * (0.88 + 0.22 * grit);
+          cityGlow += roofTint * 0.052 * dimK;
         } else if (abs(vCityNormal.y) < 0.5) {
           cityIsWall = true;
-          int style = int(mod(seed, 4.0));
+          int style = int(mod(seed, ${FACADES.length.toFixed(1)}));
           vec2 size = vec2(1.0);
           vec4 open = vec4(0.0);
           ${styleTable}
@@ -3499,10 +3498,21 @@ function createBuildingMaterials(uniforms) {
           vec2 fw = max(fwidth(cell), vec2(1e-4));
           // detail: windows resolve (else fade to their average); relief:
           // close enough for depth, frames and mullions to be worth drawing.
-          float detail = clamp(1.5 - max(fw.x, fw.y) * 3.0, 0.0, 1.0);
+          float detail = 1.0 - smoothstep(0.26, 0.94, max(fw.x, fw.y));
           float relief = clamp(1.6 - max(fw.x, fw.y) * 14.0, 0.0, 1.0);
           float panel = cityHash(floor(vec2(vFace.x * vFace.y / 2.7, vCityPos.y / 3.3)) + seed);
           wall *= 1.0 + (panel - 0.5) * 0.07 * detail;
+          if (style == 5) {
+            // Running bond with recessed pale mortar, fading below pixel size.
+            vec2 brick = vec2(vFace.x * vFace.y, vCityPos.y) * vec2(3.6, 8.0);
+            brick.x += 0.5 * mod(floor(brick.y), 2.0);
+            vec2 edge = abs(fract(brick) - 0.5);
+            float joint = smoothstep(0.425, 0.497, max(edge.x, edge.y));
+            vec3 clay = mix(wall, vec3(0.37, 0.114, 0.064), 0.39);
+            wall = clay * (1.0 + relief * (0.28 * (cityHash(floor(brick)) - 0.5) + 0.43 * joint));
+          } else if (style == 4) {
+            wall *= 1.0 + relief * 0.15 * sin(vFace.x * vFace.y * 39.0);
+          }
 
           // Keep windows off the ground floor and away from each roof line.
           float rows = step(0.0, cell.y) * step((id.y + 1.0) * size.y + ${FLOOR0.toFixed(2)}, vTop - 0.15);
@@ -3543,10 +3553,13 @@ function createBuildingMaterials(uniforms) {
           float face = dot(floor(N + 0.5), vec3(2.0, 0.0, 5.0));
           float r = cityHash(id + vec2(seed * 1.37 + face, seed * 0.71));
           float floorLit = cityHash(vec2(id.y * 0.37 + face, seed * 1.9));
-          float lit = step(0.66 - floorLit * 0.2, r);
+          float occupancy = mix(0.16, 0.48, cityHash(vec2(seed, 29.4)));
+          if (style == 4) occupancy *= 0.55;
+          if (style == 7) occupancy += 0.15;
+          float lit = step(1.0 - occupancy - (floorLit - 0.5) * 0.42, r);
           vec3 warm = mix(vec3(1.0, 0.64, 0.3), vec3(1.0, 0.86, 0.62), cityHash(id * 1.31 + seed));
           vec3 tint = mix(warm, vec3(0.6, 0.78, 1.0), step(0.86, cityHash(id + 3.7 + seed)));
-          float paneGain = style == 1 ? 0.55 : 1.0;
+          float paneGain = style == 1 || style == 7 ? 0.64 : 1.0;
 
           // The lit room behind the glass, 1.4 deep, with blinds part way
           // down in about half of them.
@@ -3560,7 +3573,10 @@ function createBuildingMaterials(uniforms) {
           float coverage = (open.z - open.x) * (open.w - open.y);
           float avgRows = step(1.5, vCityPos.y) * step(vCityPos.y, vTop - 0.5);
           float glowNear = pane * lit * roomGlow;
-          float glow = mix(coverage * 0.4 * avgRows, glowNear, detail) * paneGain;
+          // At altitude glass covers only part of a floor, and most rooms are
+          // dark. Preserve a hint of lit floors without turning walls white.
+          float distant = coverage * occupancy * 0.17 * avgRows;
+          float glow = mix(distant, glowNear, detail) * paneGain;
 
           // Floor lines: a slab edge on every floor (not on curtain walls),
           // lit along its top and shadowed under it; pilasters between the
@@ -3573,7 +3589,7 @@ function createBuildingMaterials(uniforms) {
             wall *= 1.0 + band * 0.12 * detail - under * 0.18 * relief;
             bumped += vec3(0.0, 1.0, 0.0) * (top - (band - top)) * 0.9 * relief;
           }
-          if (style == 0) {
+          if (style == 0 || style == 7) {
             float edge = min(f.x, 1.0 - f.x) * cellSize.x;
             float pil = 1.0 - smoothstep(0.05, 0.05 + fw.x * cellSize.x, edge);
             bumped += T * sign(0.5 - f.x) * pil * 0.7 * relief;
@@ -3583,6 +3599,9 @@ function createBuildingMaterials(uniforms) {
           // Dark glass for unlit rooms; it gets its shine from the sky
           // reflection (roughness and metalness below).
           vec3 glassColor = vec3(0.014, 0.018, 0.026) * (0.7 + 0.6 * cityHash(id * 0.71 + seed + 5.0));
+          float grazing = 1.0 - vt.z;
+          grazing = grazing * grazing * grazing;
+          glassColor += vec3(0.06, 0.105, 0.18) * grazing;
           vec3 nearColor = mix(wall, wall * revealTone, reveal);
           nearColor = mix(nearColor, frameColor, frame);
           nearColor = mix(nearColor, glassColor, pane);
@@ -3591,9 +3610,10 @@ function createBuildingMaterials(uniforms) {
           cityGloss = mix(coverage * 0.6 * avgRows, pane, detail);
           cityShadeN = normalize(mix(N, bumped, detail));
 
-          vec3 skyGlint = vec3(0.03, 0.045, 0.085) * (0.6 + 0.4 * smoothstep(0.0, 60.0, vCityPos.y));
+          vec3 skyGlint = vec3(0.018, 0.038, 0.08) * (0.33 + grazing + 0.5 * smoothstep(0.0, 40.0, vCityPos.y));
           cityGlow += skyGlint * cityGloss * (1.0 - lit * detail) * dimK;
-          cityGlow += tint * glow * uWindow * dimK;
+          cityGlow += mix(wall * 1.6, tint, 0.33 + 0.67 * detail) * glow * uWindow * dimK;
+          cityGlow += wall * dimK * mix(0.115, 0.028, detail);
 
           // The ground floor: a darker stone base, and on most blocks a lit
           // shopfront of recessed plate glass, with a door in some bays.
@@ -3604,13 +3624,16 @@ function createBuildingMaterials(uniforms) {
             diffuseColor.rgb = mix(wall, vec3(lum * 0.55 + 0.03), 0.55);
             cityShadeN = N;
             cityGloss = 0.0;
-            if (cityHash(vec2(seed, 7.3)) > 0.35) {
+            if (style == 4) {
+              float shutter = step(abs(vFace.x - 0.5), 0.31);
+              diffuseColor.rgb *= 1.0 - shutter * (0.35 + 0.13 * relief * sin(bayCell.y * 39.0));
+            } else if (style == 6 || cityHash(vec2(seed, 7.3)) > 0.35) {
               vec2 bf = fract(bayCell);
               vec2 baySize = vec2(vFace.y / bays, 0.6);
               float bayRelief = clamp(1.6 - max(bfw.x, bfw.y) * 14.0, 0.0, 1.0);
               vec2 bshift = clamp(-vt.xy / vt.z * 0.1 / baySize, -0.3, 0.3) * bayRelief;
               vec2 bg = bf + bshift;
-              float door = step(cityHash(floor(bayCell) + seed), 0.3);
+              float door = 1.0 - step(0.5, abs(floor(bayCell.x) - floor(bays * 0.5)));
               vec4 shopOpen = vec4(0.07, door > 0.5 ? 0.02 : 0.13, 0.93, 0.86);
               float bayOpen = cityBox(bf, shopOpen, bfw);
               float bayGlass = cityBox(bg, shopOpen + vec4(0.03, 0.03, -0.03, -0.03), bfw) * bayOpen;
@@ -3649,7 +3672,7 @@ function createBuildingMaterials(uniforms) {
         totalEmissiveRadiance += cityGlow;`
       );
   };
-  material.customProgramCacheKey = () => 'codecity-building-v9';
+  material.customProgramCacheKey = () => 'codecity-building-v10';
 
   const depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depthMaterial.onBeforeCompile = (shader) => {

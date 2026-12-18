@@ -20,6 +20,7 @@
 // always produces the same city.
 
 import { getLanguage, mulberry32, hashString } from './utils.js';
+import { planArchitecture } from './architecture.js';
 
 // --- Tunable constants -------------------------------------------------------
 
@@ -156,6 +157,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     });
   });
 
+  planArchitecture(buildings, districtOut, String(seed).toLowerCase());
   const { parks, streets } = planStreetsAndParks(rows, cityWidth, cityDepth);
 
   const bounds = {
