@@ -35,11 +35,11 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | File | What it does |
 | --- | --- |
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
-| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; blocks vary in size, and some are left open as tree-lined squares |
+| `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; streets come in three widths (arterials, avenues, local streets), small cities get longer blocks with fewer cross streets, and some blocks are left open as tree-lined squares |
 | `src/realism.js` | Photo textures on the ground, wet streets with puddles, night-sky reflections, street lights reflected in the road |
 | `src/assets.js` | Loads the downloaded car, house and tree models, with simple stand-ins for drawing far away |
 | `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |
-| `src/roads.js` | Joins every street into one road network of junctions and road pieces |
+| `src/roads.js` | Joins every street into one road network of junctions and road pieces, with one or two lanes each way |
 | `src/traffic.js` | Drives cars along that network: lanes, turns at junctions and traffic lights |
 | `src/models.js` | Builds the models: loads the cars, and makes buses, people, boats, clouds, roofs, lamps and signals |
 | `src/scene.js` | Renders it all: buildings with shader-drawn windows, streets, houses, traffic, pedestrians, bloom and the camera |

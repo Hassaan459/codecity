@@ -6,7 +6,8 @@
 //
 // Streets planned separately don't always meet exactly, so a street whose end
 // stops short of another road is extended until it reaches it (within a
-// limit), making a proper T-junction instead of a dead end.
+// limit), making a proper T-junction instead of a dead end; never across a
+// park or parking lot, though: there the street ends at the lot.
 
 const EPS = 0.05;
 const CELL = 48;
@@ -15,16 +16,18 @@ const CELL = 48;
  * @param {Array<{x1:number, z1:number, x2:number, z2:number, width:number, kind:string,
  *   elev?:number, dashes?:boolean, lamps?:number, cars?:boolean, reach?:number}>} input
  *   reach: how far a loose end may be extended to meet another road.
+ * @param {{blockers?: Array<{x:number, y:number, width:number, depth:number}>}} [options]
+ *   blockers: lots (layout coordinates, y = world z) no extension may cross.
  * @returns {{
  *   nodes: Array<{x:number, z:number, edges:number[], width:number}>,
  *   edges: Array<{a:number, b:number, x1:number, z1:number, x2:number, z2:number,
  *     len:number, dx:number, dz:number, width:number, kind:string, elev:number,
- *     dashes:boolean, lamps:number, cars:boolean}>
+ *     dashes:boolean, lamps:number, cars:boolean, lanes:number}>
  * }}
  *   dx/dz is the unit direction from a to b. A node's width is the widest
- *   road meeting there.
+ *   road meeting there. lanes: per direction (see laneOffsets).
  */
-export function buildRoadGraph(input) {
+export function buildRoadGraph(input, { blockers = [] } = {}) {
   const segs = input
     .map((s) => ({ ...s }))
     .filter((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1) > 0.5);
@@ -82,7 +85,7 @@ export function buildRoadGraph(input) {
         const t = intersect(ray, segs[j]);
         if (t && t.t > 0.001 && t.t * reach < best) best = t.t * reach;
       }
-      if (best < Infinity) {
+      if (best < Infinity && !blockers.some((b) => crossesLot(px, pz, px + ux * best, pz + uz * best, b))) {
         if (end) {
           s.x2 = px + ux * best;
           s.z2 = pz + uz * best;
@@ -147,7 +150,11 @@ export function buildRoadGraph(input) {
       const key = a < b ? `${a}-${b}` : `${b}-${a}`;
       const existing = edgeKey.get(key);
       if (existing !== undefined) {
-        edges[existing].width = Math.max(edges[existing].width, s.width);
+        // Two streets on the same stretch: it is the wider one.
+        const e = edges[existing];
+        if (s.width > e.width) {
+          Object.assign(e, { width: s.width, kind: s.kind, dashes: s.dashes ?? true, lamps: s.lamps ?? 15, lanes: lanesFor(s.width) });
+        }
         continue;
       }
       const na = nodes[a];
@@ -170,6 +177,7 @@ export function buildRoadGraph(input) {
         dashes: s.dashes ?? true,
         lamps: s.lamps ?? 15,
         cars: s.cars ?? true,
+        lanes: lanesFor(s.width),
       });
     }
   });
@@ -180,6 +188,51 @@ export function buildRoadGraph(input) {
     nodes[e.b].width = Math.max(nodes[e.b].width, e.width);
   });
   return { nodes, edges };
+}
+
+// Roads this wide or wider carry two lanes each way.
+const TWO_LANE_WIDTH = 15;
+const lanesFor = (width) => (width >= TWO_LANE_WIDTH ? 2 : 1);
+
+/**
+ * Distances from the centre line to the middle of each lane on one side of
+ * an edge, inner lane first. Traffic drives on them and scene.js paints the
+ * lines between them, so both agree.
+ */
+export function laneOffsets(edge) {
+  if (edge.lanes === 2) return [edge.width * 0.11, edge.width * 0.3];
+  return [Math.min(2, Math.max(0.95, edge.width * 0.13))];
+}
+
+/** Whether the segment a-b passes through lot b (shrunk a little). */
+function crossesLot(ax, az, bx, bz, lot) {
+  const m = 0.5;
+  const x0 = lot.x + m;
+  const x1 = lot.x + lot.width - m;
+  const z0 = lot.y + m;
+  const z1 = lot.y + lot.depth - m;
+  if (x1 <= x0 || z1 <= z0) return false;
+  // Clip the segment against the box (Liang-Barsky).
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dz = bz - az;
+  for (const [p, q] of [
+    [-dx, ax - x0],
+    [dx, x1 - ax],
+    [-dz, az - z0],
+    [dz, z1 - az],
+  ]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const t = q / p;
+      if (p < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
 }
 
 /** Where s (p + t r) meets o (q + u s), both within their lengths. */

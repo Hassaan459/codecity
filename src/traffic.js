@@ -1,44 +1,65 @@
 // src/traffic.js
 //
-// Cars driving the road network from roads.js. Each car keeps to the right
-// of its street, follows the car ahead at a safe gap, stops for red lights,
+// Cars driving the road network from roads.js. Each car keeps to a lane on
+// the right of its street (arterials have two each way), follows the car
+// ahead in its lane at a safe gap, stops at the line for red lights,
 // and at every junction picks a way on (mostly straight ahead, often a turn)
 // and swings round the corner along a smooth curve.
 //
 // Plain data: scene.js reads each car's pose and draws it.
 
+import { laneOffsets } from './roads.js';
+
 const STOP_GAP = 1.6; // bumper-to-bumper gap when queueing
 const ACCEL = 7;
 const BRAKE = 18;
 const SIGNAL_CYCLE = 22; // seconds: green, amber and red for both directions
+// At a red light cars wait this far back from where they'd start turning,
+// behind the zebra crossing scene.js paints in between.
+export const STOP_LINE = 3.4;
+// Traffic lights never stand closer together than this.
+const SIGNAL_SPACING = 34;
 
-/**
- * Puts traffic lights at busy city junctions: sets each such node's
- * `signal` to an index into the returned list (others get -1).
- */
 // Height of the road surface that cars drive on (see buildStreets).
 const ROAD_Y = 0.1;
 
+const MAIN = { arterial: 2, avenue: 1 };
+
+/**
+ * Puts traffic lights at the city's main junctions: where two main roads
+ * (arterials and avenues) cross, or one meets another at a T. A main road
+ * passing a local side street gets none. The most important junctions are
+ * served first, and no two sets of lights stand within SIGNAL_SPACING. Sets
+ * each such node's `signal` to an index into the returned list (others get -1).
+ */
 export function planSignals(graph, rand) {
   const { nodes, edges } = graph;
   const signals = [];
+  const candidates = [];
   nodes.forEach((n, i) => {
     n.signal = -1;
     if (n.edges.length < 3) return;
-    const city = n.edges.every((e) => ['arterial', 'avenue', 'local'].includes(edges[e].kind) && !edges[e].elev);
-    const busy = n.edges.some((e) => edges[e].kind !== 'local');
-    // Junctions a few metres apart (a jogged street) share one set of
-    // lights: the first gets them, its close neighbour goes without.
-    const crowded = n.edges.some((e) => {
-      const edge = edges[e];
-      const other = nodes[edge.a === i ? edge.b : edge.a];
-      return edge.len < 18 && other.signal >= 0;
-    });
-    if (city && busy && !crowded && (n.edges.length >= 4 || rand() < 0.6)) {
-      n.signal = signals.length;
-      signals.push({ node: i, offset: rand() * SIGNAL_CYCLE });
-    }
+    const list = n.edges.map((e) => edges[e]);
+    if (!list.every((e) => ['arterial', 'avenue', 'local'].includes(e.kind) && !e.elev)) return;
+    const main = list.filter((e) => MAIN[e.kind]);
+    if (main.length < 3) return;
+    // Both directions must carry a main road: one running across the other.
+    const across = main.some((e) => Math.abs(e.dx) > 0.7) && main.some((e) => Math.abs(e.dz) > 0.7);
+    if (!across) return;
+    const rank = main.reduce((s, e) => s + MAIN[e.kind], 0) + (n.edges.length >= 4 ? 1 : 0);
+    candidates.push({ i, rank, roll: rand() });
   });
+  candidates.sort((a, b) => b.rank - a.rank || a.roll - b.roll);
+  const taken = [];
+  for (const { i, rank, roll } of candidates) {
+    const n = nodes[i];
+    // T-junctions of two avenues only sometimes get lights.
+    if (rank < 4 && roll > 0.6) continue;
+    if (taken.some((t) => Math.hypot(t.x - n.x, t.z - n.z) < SIGNAL_SPACING)) continue;
+    taken.push(n);
+    n.signal = signals.length;
+    signals.push({ node: i, offset: rand() * SIGNAL_CYCLE });
+  }
   return signals;
 }
 
@@ -68,7 +89,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
   // How far from a node's centre a car leaves the straight and starts its
   // turn: about half the widest road meeting there.
   const clearAt = (edge, node) => Math.min(nodes[node].width * 0.5 + 0.6, edges[edge].len * 0.45);
-  const laneOffset = (e) => Math.min(2, Math.max(0.95, e.width * 0.15));
+  const lanesOf = edges.map(laneOffsets);
+  const laneOffset = (edgeIndex, lane) => {
+    const offs = lanesOf[edgeIndex];
+    return offs[Math.min(lane, offs.length - 1)];
+  };
 
   // --- Cars --------------------------------------------------------------------------
   const totalWeight = types.reduce((s, t) => s + t.weight, 0);
@@ -106,6 +131,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
       length: types[type].length,
       edge,
       dir,
+      lane: Math.floor(rand() * lanesOf[edge].length),
       s: s0 + rand() * Math.max(0, s1 - s0),
       speed: cruise * 0.5,
       cruise: type === types.length - 1 ? cruise * 0.8 : cruise,
@@ -133,7 +159,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     }
     const e = edges[car.edge];
     const [ux, uz] = dirOf(e, car.dir);
-    const off = laneOffset(e);
+    const off = laneOffset(car.edge, car.lane);
     const bx = car.dir > 0 ? e.x1 : e.x2;
     const bz = car.dir > 0 ? e.z1 : e.z2;
     car.x = bx + ux * car.s - uz * off;
@@ -177,8 +203,16 @@ export function createTraffic(graph, signals, rand, { count, types }) {
 
     const o = edges[next];
     const [vx, vz] = dirOf(o, nextDir);
-    const offIn = laneOffset(e);
-    const offOut = laneOffset(o);
+    // Lane on the way out: a right turn keeps to the kerb lane, a left turn
+    // to the inner one; straight on stays in lane (or picks one).
+    const cross = ux * vz - uz * vx; // > 0: turning right (screen +z is south)
+    const outLanes = lanesOf[next].length;
+    let nextLane;
+    if (outLanes === 1) nextLane = 0;
+    else if (ux * vx + uz * vz > 0.7) nextLane = lanesOf[car.edge].length === 2 ? car.lane : Math.floor(rand() * 2);
+    else nextLane = cross > 0 ? 1 : 0;
+    const offIn = laneOffset(car.edge, car.lane);
+    const offOut = laneOffset(next, nextLane);
     const clIn = clearAt(car.edge, node);
     const clOut = clearAt(next, node);
     const p0 = [car.x, car.z];
@@ -198,11 +232,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     }
     const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     const len = (Math.hypot(c[0] - p0[0], c[1] - p0[1]) + Math.hypot(p1[0] - c[0], p1[1] - c[1]) + chord) / 2;
-    car.turn = { p0, c, p1, u: 0, len: Math.max(len, 0.5), next, nextDir, clOut };
+    car.turn = { p0, c, p1, u: 0, len: Math.max(len, 0.5), next, nextDir, nextLane, clOut };
   }
 
   // Cars grouped by the lane they're on, front first, to find who's ahead.
-  const laneKey = (car) => car.edge * 2 + (car.dir > 0 ? 0 : 1);
+  const laneKey = (car) => car.edge * 4 + (car.dir > 0 ? 0 : 2) + car.lane;
 
   function step(delta, now) {
     const lanes = new Map();
@@ -232,7 +266,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
         if (n.signal >= 0 && signals[n.signal]) {
           const [ux, uz] = dirOf(e, car.dir);
           const state = signalState(signals[n.signal], ux, uz, now);
-          const toLine = end - 0.4 - car.length / 2 - car.s;
+          const toLine = end - STOP_LINE - car.length / 2 - car.s;
           if (state === 'red' || (state === 'amber' && toLine > 2.5)) {
             if (toLine > -0.2) target = Math.min(target, Math.max(0, toLine) * 1.8);
           }
@@ -257,10 +291,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
         car.speed = turnSpeed;
         car.turn.u += (turnSpeed * delta) / car.turn.len;
         if (car.turn.u >= 1) {
-          const { next, nextDir, clOut } = car.turn;
+          const { next, nextDir, nextLane, clOut } = car.turn;
           car.turn = null;
           car.edge = next;
           car.dir = nextDir;
+          car.lane = nextLane;
           car.s = clOut;
         }
       }

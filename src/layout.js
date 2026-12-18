@@ -38,21 +38,46 @@ export const FOOTPRINT_SCALE = 0.75;
 // Space between neighbouring buildings.
 export const BUILDING_GAP = 0.5;
 
-// Streets inside a neighbourhood: local streets, and every few blocks a
-// wider avenue. Options tell scene.js how to dress and use each street.
-const LOCAL_STREET = 9;
+// The street hierarchy. Widths are kerb line to kerb line plus the pavement
+// strip the plots bring (scene.js), and every kind is dressed differently:
+//   arterial  ring road and the main cross-town roads: two lanes each way,
+//             double centre line, traffic lights where they meet main roads
+//   avenue    between districts and now and then inside one: a lane each
+//             way, dashed centre line, parking both sides
+//   local     inside neighbourhoods: narrow, unmarked, parking on one side
+const LOCAL_STREET = 8;
 const AVENUE_WIDTH = 12;
-const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 17, dashes: false, kind: 'local' };
-const AVENUE_OPTS = { width: AVENUE_WIDTH, lamps: 14, dashes: true, kind: 'avenue' };
+export const ARTERIAL_WIDTH = 17;
+const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 19, dashes: false, kind: 'local' };
+const AVENUE_OPTS = { width: AVENUE_WIDTH, lamps: 15, dashes: true, kind: 'avenue' };
+const ARTERIAL_OPTS = { width: ARTERIAL_WIDTH, lamps: 14, dashes: true, kind: 'arterial' };
 
-// Street width between districts (scene.js paints lane markings in here).
-export const DISTRICT_GAP = 13;
-const ARTERIAL_OPTS = { width: DISTRICT_GAP, lamps: 15, dashes: true, kind: 'arterial' };
+// The ring road round the city is an arterial; outskirts.js and scene.js
+// measure from it.
+export const DISTRICT_GAP = ARTERIAL_WIDTH;
+// Districts side by side or stacked in a column are parted by avenues; rows
+// of districts by avenues, or by arterials where the city is big enough.
+const COLUMN_GAP = AVENUE_WIDTH;
+// Cross-town arterials keep at least this far from each other and the ring.
+const ARTERIAL_SPACING = 150;
 
-// Street width between neighbourhoods, by nesting level.
+// Street width between neighbourhoods, by nesting level. In a district's
+// top level, a street between two rows of neighbourhoods is an avenue
+// where it stands at least AVENUE_SPACING from the last one, and in a
+// district big enough to be a town of its own, an arterial now and then.
 const BLOCK_GAPS = [LOCAL_STREET, LOCAL_STREET];
+const AVENUE_SPACING = 100;
+const INNER_ARTERIAL_SPACING = 260;
 const MAX_BLOCK_DEPTH = 2;
-const MIN_BLOCK_FILES = 4; // smaller subfolders merge into their parent block
+// Smaller subfolders merge into their parent block (more of them merge in a
+// small city, so it isn't chopped up by streets).
+const MIN_BLOCK_FILES = 4;
+const MIN_BLOCK_FILES_SMALL = 10;
+
+// How sparse the street grid is: 1 for a small repo (long blocks, few cross
+// streets), 0 for a big one. Interpolated on a log scale between these.
+const SMALL_CITY_FILES = 150;
+const BIG_CITY_FILES = 4000;
 
 // Tall buildings become stepped towers.
 const TIER_MIN_HEIGHT = 15;
@@ -85,10 +110,13 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 
   const root = buildTree(treeData);
   const effectiveRoot = collapseToBranchPoint(root);
-  const districts = buildTopLevelDistricts(effectiveRoot);
+  const fileCount = treeData.filter((e) => e.type === 'blob').length;
+  const sparse = Math.min(1, Math.max(0, Math.log(BIG_CITY_FILES / Math.max(fileCount, 1)) / Math.log(BIG_CITY_FILES / SMALL_CITY_FILES)));
+  const minBlockFiles = Math.round(MIN_BLOCK_FILES + (MIN_BLOCK_FILES_SMALL - MIN_BLOCK_FILES) * sparse);
+  const districts = buildTopLevelDistricts(effectiveRoot, minBlockFiles);
 
   for (const d of districts) {
-    sizeBlock(d.block, rand);
+    sizeBlock(d.block, rand, sparse);
     d.files = allFiles(d.block);
     d.weight = d.files.reduce((sum, f) => sum + fileHeight(f.size) ** 2, 0);
   }
@@ -145,7 +173,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     parks,
     pockets,
     trees,
-    streets: [...streets.map((s) => [...s, ARTERIAL_OPTS]), ...innerStreets],
+    streets: [...streets, ...innerStreets],
     bounds,
     anchor: anchorWorld,
   };
@@ -222,7 +250,7 @@ function pickAnchor(rand) {
 function arrangeDistricts(districts, anchor, rand) {
   if (!districts.length) return { placed: [], rows: [], width: 0, depth: 0 };
 
-  const area = districts.reduce((s, d) => s + (d.block.w + DISTRICT_GAP) * (d.block.d + DISTRICT_GAP), 0);
+  const area = districts.reduce((s, d) => s + (d.block.w + COLUMN_GAP) * (d.block.d + COLUMN_GAP), 0);
   const widest = Math.max(...districts.map((d) => d.block.w));
 
   // Try a spread of row widths and keep the packing that wastes the least
@@ -257,11 +285,35 @@ function arrangeDistricts(districts, anchor, rand) {
   const rowWidths = rows.map((row, r) => rowWidth(row) + extras[r].reduce((s, e) => s + e, 0));
   const cityWidth = Math.max(...rowWidths);
 
+  // Which streets between rows are arterials: first the one nearest
+  // downtown, then any others far enough from the ring and each other.
+  const rowDepths = rows.map((row) => Math.max(...row.map(columnDepth)));
+  const lines = [];
+  let acc = 0;
+  rowDepths.forEach((d, r) => {
+    acc += d;
+    if (r < rows.length - 1) {
+      lines.push(acc + AVENUE_WIDTH / 2);
+      acc += AVENUE_WIDTH;
+    }
+  });
+  const gaps = lines.map(() => AVENUE_WIDTH);
+  const mains = [-ARTERIAL_WIDTH / 2, acc + ARTERIAL_WIDTH / 2];
+  if (cityWidth >= ARTERIAL_SPACING) {
+    const order = lines.map((_, i) => i).sort((a, b) => Math.abs(lines[a] - anchor.v * acc) - Math.abs(lines[b] - anchor.v * acc));
+    for (const i of order) {
+      if (mains.every((m) => Math.abs(m - lines[i]) >= ARTERIAL_SPACING)) {
+        gaps[i] = ARTERIAL_WIDTH;
+        mains.push(lines[i]);
+      }
+    }
+  }
+
   const placed = [];
   const rowInfo = [];
   let y = 0;
   rows.forEach((row, r) => {
-    const rowDepth = Math.max(...row.map(columnDepth));
+    const rowDepth = rowDepths[r];
     // Short rows and shallow columns sit partly towards downtown and partly
     // wherever the seed puts them, so edges come out ragged, not ruled.
     const startX = (cityWidth - rowWidths[r]) * mix(anchor.u, rand(), 0.55);
@@ -276,21 +328,22 @@ function arrangeDistricts(districts, anchor, rand) {
         d.x = x + (w - d.block.w) * rand();
         d.y = cy;
         placed.push(d);
-        cy += d.block.d + DISTRICT_GAP;
+        cy += d.block.d + COLUMN_GAP;
       }
       columns.push({ x, w, top, bottom: top + depth, items: col });
-      x += w + DISTRICT_GAP + extras[r][c];
+      x += w + COLUMN_GAP + extras[r][c];
     });
-    rowInfo.push({ top: y, bottom: y + rowDepth, startX, endX: startX + rowWidths[r], columns });
-    y += rowDepth + DISTRICT_GAP;
+    const gapAfter = r < rows.length - 1 ? gaps[r] : ARTERIAL_WIDTH;
+    rowInfo.push({ top: y, bottom: y + rowDepth, startX, endX: startX + rowWidths[r], columns, gapAfter });
+    y += rowDepth + gapAfter;
   });
 
-  return { placed, rows: rowInfo, width: cityWidth, depth: y - DISTRICT_GAP };
+  return { placed, rows: rowInfo, width: cityWidth, depth: y - ARTERIAL_WIDTH };
 }
 
 const columnWidth = (col) => Math.max(...col.map((d) => d.block.w));
-const columnDepth = (col) => col.reduce((s, d) => s + d.block.d, 0) + DISTRICT_GAP * (col.length - 1);
-const rowWidth = (row) => row.reduce((s, col) => s + columnWidth(col), 0) + DISTRICT_GAP * (row.length - 1);
+const columnDepth = (col) => col.reduce((s, d) => s + d.block.d, 0) + COLUMN_GAP * (col.length - 1);
+const rowWidth = (row) => row.reduce((s, col) => s + columnWidth(col), 0) + COLUMN_GAP * (row.length - 1);
 
 /** Greedy rows-of-columns packing for one row-width budget. */
 function packRows(districts, budget) {
@@ -302,7 +355,7 @@ function packRows(districts, budget) {
     let width = 0;
     while (queue.length) {
       const head = queue[0];
-      const added = row.length ? DISTRICT_GAP + head.block.w : head.block.w;
+      const added = row.length ? COLUMN_GAP + head.block.w : head.block.w;
       if (row.length && width + added > budget) break;
       queue.shift();
 
@@ -311,9 +364,9 @@ function packRows(districts, budget) {
       let depth = head.block.d;
       for (let i = 0; i < queue.length; ) {
         const c = queue[i];
-        if (c.block.w <= head.block.w && depth + DISTRICT_GAP + c.block.d <= rowDepth) {
+        if (c.block.w <= head.block.w && depth + COLUMN_GAP + c.block.d <= rowDepth) {
           column.push(c);
-          depth += DISTRICT_GAP + c.block.d;
+          depth += COLUMN_GAP + c.block.d;
           queue.splice(i, 1);
         } else {
           i += 1;
@@ -329,7 +382,7 @@ function packRows(districts, budget) {
 
 function packedExtent(rows) {
   const width = Math.max(...rows.map(rowWidth));
-  const depth = rows.reduce((s, row) => s + Math.max(...row.map(columnDepth)), 0) + DISTRICT_GAP * (rows.length - 1);
+  const depth = rows.reduce((s, row) => s + Math.max(...row.map(columnDepth)), 0) + AVENUE_WIDTH * (rows.length - 1);
   return { width, depth };
 }
 
@@ -350,29 +403,37 @@ function orderAround(items, weightOf, frac) {
   return out;
 }
 
-/** Street centre-lines and park lots, derived from the placed rows. */
+/**
+ * Street centre-lines (with their options) and park lots, derived from the
+ * placed rows: the ring road and the streets between rows take each row's
+ * gap (arterial or avenue); streets between columns are avenues.
+ */
 function planStreetsAndParks(rows, cityWidth, cityDepth) {
-  const half = DISTRICT_GAP / 2;
+  const ring = ARTERIAL_WIDTH / 2;
+  const half = COLUMN_GAP / 2;
   const streets = [];
   const parks = [];
   if (!rows.length) return { streets, parks };
+  const optsFor = (width) => (width >= ARTERIAL_WIDTH ? ARTERIAL_OPTS : AVENUE_OPTS);
+  // Streets that should meet a road beyond reach only a little way for it.
+  const add = (x1, z1, x2, z2, opts) => streets.push([x1, z1, x2, z2, { ...opts, reach: 10 }]);
 
-  const ringMinX = -half;
-  const ringMaxX = cityWidth + half;
-  const ringMinZ = -half;
-  const ringMaxZ = cityDepth + half;
+  const ringMinX = -ring;
+  const ringMaxX = cityWidth + ring;
+  const ringMinZ = -ring;
+  const ringMaxZ = cityDepth + ring;
 
   // Ring road around the whole city.
-  streets.push([ringMinX, ringMinZ, ringMaxX, ringMinZ]);
-  streets.push([ringMinX, ringMaxZ, ringMaxX, ringMaxZ]);
-  streets.push([ringMinX, ringMinZ, ringMinX, ringMaxZ]);
-  streets.push([ringMaxX, ringMinZ, ringMaxX, ringMaxZ]);
+  add(ringMinX, ringMinZ, ringMaxX, ringMinZ, ARTERIAL_OPTS);
+  add(ringMinX, ringMaxZ, ringMaxX, ringMaxZ, ARTERIAL_OPTS);
+  add(ringMinX, ringMinZ, ringMinX, ringMaxZ, ARTERIAL_OPTS);
+  add(ringMaxX, ringMinZ, ringMaxX, ringMaxZ, ARTERIAL_OPTS);
 
   const path = 2.5;
   rows.forEach((row, r) => {
-    const top = row.top - half;
-    const bottom = row.bottom + half;
-    if (r < rows.length - 1) streets.push([ringMinX, bottom, ringMaxX, bottom]);
+    const top = row.top - (r > 0 ? rows[r - 1].gapAfter : ARTERIAL_WIDTH) / 2;
+    const bottom = row.bottom + row.gapAfter / 2;
+    if (r < rows.length - 1) add(ringMinX, bottom, ringMaxX, bottom, optsFor(row.gapAfter));
 
     row.columns.forEach((col, c) => {
       // Between neighbouring columns: a street, plus a park where the
@@ -380,13 +441,13 @@ function planStreetsAndParks(rows, cityWidth, cityDepth) {
       if (c < row.columns.length - 1) {
         const next = row.columns[c + 1];
         const gap = next.x - (col.x + col.w);
-        if (gap >= DISTRICT_GAP + PARK_MIN) {
+        if (gap >= COLUMN_GAP + PARK_MIN) {
           const x = col.x + col.w + half;
-          streets.push([x, top, x, bottom]);
-          parks.push({ x: col.x + col.w + DISTRICT_GAP, y: row.top, width: gap - DISTRICT_GAP - path, depth: row.bottom - row.top });
+          add(x, top, x, bottom, AVENUE_OPTS);
+          parks.push({ x: col.x + col.w + COLUMN_GAP, y: row.top, width: gap - COLUMN_GAP - path, depth: row.bottom - row.top });
         } else {
           const x = (col.x + col.w + next.x) / 2;
-          streets.push([x, top, x, bottom]);
+          add(x, top, x, bottom, AVENUE_OPTS);
         }
       }
       // Cross-streets between districts stacked in one column.
@@ -394,7 +455,7 @@ function planStreetsAndParks(rows, cityWidth, cityDepth) {
         const a = col.items[i];
         const b = col.items[i + 1];
         const z = (a.y + a.block.d + b.y) / 2;
-        streets.push([col.x - half, z, col.x + col.w + half, z]);
+        add(col.x - half, z, col.x + col.w + half, z, AVENUE_OPTS);
       }
       // Lots above or below a column that's shallower than its row.
       const above = col.top - row.top;
@@ -405,14 +466,14 @@ function planStreetsAndParks(rows, cityWidth, cityDepth) {
 
     // Lots left over at either end of a short row: a street, then a park.
     const left = row.startX;
-    if (left >= PARK_MIN + DISTRICT_GAP) {
-      streets.push([row.startX - half, top, row.startX - half, bottom]);
-      parks.push({ x: 0, y: row.top, width: left - DISTRICT_GAP, depth: row.bottom - row.top });
+    if (left >= PARK_MIN + COLUMN_GAP) {
+      add(row.startX - half, top, row.startX - half, bottom, AVENUE_OPTS);
+      parks.push({ x: 0, y: row.top, width: left - COLUMN_GAP, depth: row.bottom - row.top });
     }
     const right = cityWidth - row.endX;
-    if (right >= PARK_MIN + DISTRICT_GAP) {
-      streets.push([row.endX + half, top, row.endX + half, bottom]);
-      parks.push({ x: row.endX + DISTRICT_GAP, y: row.top, width: right - DISTRICT_GAP, depth: row.bottom - row.top });
+    if (right >= PARK_MIN + COLUMN_GAP) {
+      add(row.endX + half, top, row.endX + half, bottom, AVENUE_OPTS);
+      parks.push({ x: row.endX + COLUMN_GAP, y: row.top, width: right - COLUMN_GAP, depth: row.bottom - row.top });
     }
   });
 
@@ -490,7 +551,7 @@ function collectFiles(node, out) {
   for (const child of node.children.values()) collectFiles(child, out);
 }
 
-function buildTopLevelDistricts(effectiveRoot) {
+function buildTopLevelDistricts(effectiveRoot, minBlockFiles) {
   const districts = [];
   const rootFiles = [];
 
@@ -499,7 +560,7 @@ function buildTopLevelDistricts(effectiveRoot) {
       rootFiles.push(child);
     } else {
       const { name, node } = collapseChainNamed(child);
-      const block = buildBlock(node, 1);
+      const block = buildBlock(node, 1, minBlockFiles);
       if (block) districts.push({ name, block });
     }
   }
@@ -519,7 +580,7 @@ function buildTopLevelDistricts(effectiveRoot) {
  * subfolders big enough to deserve one. Deeper or smaller folders are
  * flattened into their parent's grid.
  */
-function buildBlock(node, depth) {
+function buildBlock(node, depth, minBlockFiles) {
   const files = [];
   const children = [];
 
@@ -533,10 +594,10 @@ function buildBlock(node, depth) {
     collectFiles(inner, innerFiles);
     if (!innerFiles.length) continue;
 
-    if (depth >= MAX_BLOCK_DEPTH || innerFiles.length < MIN_BLOCK_FILES) {
+    if (depth >= MAX_BLOCK_DEPTH || innerFiles.length < minBlockFiles) {
       files.push(...innerFiles);
     } else {
-      children.push(buildBlock(inner, depth + 1));
+      children.push(buildBlock(inner, depth + 1, minBlockFiles));
     }
   }
 
@@ -571,8 +632,11 @@ function computeBuildingFootprint(fileSize) {
  *  - Each band of blocks has its own cross streets, so they jog from one band
  *    to the next (T-junctions, not a ruled grid).
  *  - Inside a block every row splits its frontage into lots of its own width.
+ *
+ * `sparse` (0..1) stretches the blocks in small cities: deeper blocks (rows
+ * in the middle face a courtyard) and fewer, later cross streets.
  */
-function gridMetrics(files, rand) {
+function gridMetrics(files, rand, sparse = 0) {
   const n = files.length;
   const shape = 0.6 + rand() * 1.1; // < 1 tall and narrow, > 1 long and wide
   const cols = Math.max(1, Math.min(n, Math.ceil(Math.sqrt(n * shape))));
@@ -585,7 +649,12 @@ function gridMetrics(files, rand) {
   const bands = [];
   for (let r = 0; r < rows; ) {
     const roll = rand();
-    const count = Math.min(rows - r, roll < 0.12 ? 1 : roll < 0.88 ? 2 : 3);
+    const p1 = 0.12 * (1 - sparse);
+    const p3 = 0.12 + 0.38 * sparse;
+    const p4 = 0.22 * sparse;
+    let count = Math.min(rows - r, roll < p1 ? 1 : roll < 1 - p3 - p4 ? 2 : roll < 1 - p4 ? 3 : 4);
+    // Never leave a lone row for the last band when it can join this one.
+    if (rows - r - count === 1 && count < 3 + Math.round(sparse)) count += 1;
     const rowDepths = Array.from({ length: count }, () => cell * (0.85 + rand() * 0.45));
     bands.push({ count, rowDepths, depth: rowDepths.reduce((a, b) => a + b, 0) });
     r += count;
@@ -610,14 +679,17 @@ function gridMetrics(files, rand) {
     }
   });
 
-  // Width: the lots plus room for the cross streets of a typical band.
-  const typicalStreets = cols >= 5 ? Math.max(1, Math.round(cols / 5.5)) : 0;
+  // Cross streets: none in a narrow grid, then one every few lots (fewer in
+  // a small city). Width: the lots plus room for a typical band's streets.
+  const minCols = 5 + Math.round(sparse * 4);
+  const spacing = 3.5 + sparse * 3;
+  const typicalStreets = cols >= minCols ? Math.max(1, Math.round(cols / (spacing + 2))) : 0;
   const width = cols * cell + typicalStreets * LOCAL_STREET;
 
   for (const band of bands) {
     // How many cross streets this band has, and where (each block >= 2 lots).
-    let cuts = cols >= 5 ? Math.round(cols / (3.5 + rand() * 4)) : 0;
-    cuts = Math.max(0, Math.min(cuts, Math.floor(cols / 2) - 1));
+    let cuts = cols >= minCols ? Math.round(cols / (spacing + rand() * 4)) : 0;
+    cuts = Math.max(0, Math.min(cuts, Math.floor(cols / (2 + Math.round(sparse * 2))) - 1));
     while (cuts > 0 && width - cuts * LOCAL_STREET < cols * cell * 0.7) cuts -= 1;
     const counts = Array(cuts + 1).fill(2);
     for (let left = cols - counts.length * 2; left > 0; left--) counts[Math.floor(rand() * counts.length)] += 1;
@@ -650,14 +722,14 @@ function gridMetrics(files, rand) {
 }
 
 /** Bottom-up: sizes each block to fit its loose-file grid plus child blocks. */
-function sizeBlock(block, rand) {
+function sizeBlock(block, rand, sparse) {
   const items = [];
   if (block.files.length) {
-    block.grid = gridMetrics(block.files, rand);
+    block.grid = gridMetrics(block.files, rand, sparse);
     items.push({ kind: 'grid', w: block.grid.w, d: block.grid.d });
   }
   for (const child of block.children) {
-    sizeBlock(child, rand);
+    sizeBlock(child, rand, sparse);
     items.push({ kind: 'block', block: child, w: child.w, d: child.d });
   }
 
@@ -671,7 +743,7 @@ function sizeBlock(block, rand) {
   }
 
   const gap = BLOCK_GAPS[Math.min(block.depth - 1, BLOCK_GAPS.length - 1)];
-  const { w, d, holes, rows } = shelfPack(items, gap);
+  const { w, d, holes, rows } = shelfPack(items, gap, block.depth === 1 ? AVENUE_SPACING : Infinity);
   block.items = items;
   block.holes = holes;
   block.shelf = rows;
@@ -680,8 +752,11 @@ function sizeBlock(block, rand) {
   block.d = d;
 }
 
-/** Packs rects into roughly square rows, tallest first. Mutates x/y on items. */
-function shelfPack(items, gap) {
+/**
+ * Packs rects into roughly square rows, tallest first. Mutates x/y on items.
+ * Rows are parted by `gap`, or by an avenue every `avenueEvery` or so.
+ */
+function shelfPack(items, gap, avenueEvery = Infinity) {
   const totalArea = items.reduce((s, it) => s + it.w * it.d, 0);
   const maxW = Math.max(...items.map((it) => it.w));
   const budget = Math.max(Math.sqrt(totalArea) * 1.15, maxW);
@@ -695,11 +770,18 @@ function shelfPack(items, gap) {
   let width = 0;
   const rows = [];
   let row = [];
+  let lastAvenue = 0;
+  let lastArterial = 0;
 
   for (const it of ordered) {
     if ((x > 0 && x + it.w > budget) || inRow >= maxPerRow) {
-      rows.push({ y, depth: rowDepth, items: row });
-      y += rowDepth + gap;
+      const avenue = y + rowDepth - lastAvenue >= avenueEvery;
+      const arterial = avenue && y + rowDepth - lastArterial >= INNER_ARTERIAL_SPACING && budget >= INNER_ARTERIAL_SPACING;
+      const gapAfter = arterial ? ARTERIAL_WIDTH : avenue ? AVENUE_WIDTH : gap;
+      if (avenue) lastAvenue = y + rowDepth + gapAfter;
+      if (arterial) lastArterial = lastAvenue;
+      rows.push({ y, depth: rowDepth, items: row, gapAfter });
+      y += rowDepth + gapAfter;
       x = 0;
       rowDepth = 0;
       inRow = 0;
@@ -713,7 +795,7 @@ function shelfPack(items, gap) {
     rowDepth = Math.max(rowDepth, it.d);
     inRow += 1;
   }
-  rows.push({ y, depth: rowDepth, items: row });
+  rows.push({ y, depth: rowDepth, items: row, gapAfter: 0 });
 
   // Empty pockets the packing leaves: under items shallower than their row,
   // and at the end of rows narrower than the block.
@@ -758,13 +840,14 @@ function placeBlock(block, x, y, anchor, ctx) {
     block.shelf.forEach((row, r) => {
       const last = r === block.shelf.length - 1;
       if (!last) {
-        const z = pz(row.y + row.depth + g / 2);
-        ctx.streets.push([x, z, x + block.w, z, LOCAL_OPTS]);
+        const z = pz(row.y + row.depth + row.gapAfter / 2);
+        const opts = row.gapAfter >= ARTERIAL_WIDTH ? ARTERIAL_OPTS : row.gapAfter >= AVENUE_WIDTH ? AVENUE_OPTS : LOCAL_OPTS;
+        ctx.streets.push([x, z, x + block.w, z, opts]);
       }
       row.items.slice(0, -1).forEach((it) => {
         const sx = px(it.x + it.w + g / 2);
-        const za = pz(r > 0 ? row.y - g / 2 : row.y);
-        const zb = pz(last ? row.y + row.depth : row.y + row.depth + g / 2);
+        const za = pz(r > 0 ? row.y - block.shelf[r - 1].gapAfter / 2 : row.y);
+        const zb = pz(last ? row.y + row.depth : row.y + row.depth + row.gapAfter / 2);
         ctx.streets.push([sx, Math.min(za, zb), sx, Math.max(za, zb), LOCAL_OPTS]);
       });
     });

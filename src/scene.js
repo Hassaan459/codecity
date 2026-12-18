@@ -15,8 +15,8 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DISTRICT_GAP } from './layout.js';
 import { planOutskirts } from './outskirts.js';
-import { buildRoadGraph } from './roads.js';
-import { createTraffic, planSignals, signalState as trafficSignal } from './traffic.js';
+import { buildRoadGraph, laneOffsets } from './roads.js';
+import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } from './traffic.js';
 import { loadCars, loadTrees } from './assets.js';
 import { loadHouses } from './houses.js';
 import { loadGroundTextures, texturize, createNightEnvironment, createLightReflections, wetness } from './realism.js';
@@ -468,6 +468,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   );
   const sidewalkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#8d929c', roughness: 0.9 }), groundTextures.pavement, { scale: 3, wet: 0.45, envMap: nightEnv, key: 'pavement' });
   const zebraMaterial = new THREE.MeshBasicMaterial({ color: '#b9b6ad', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  // Arterials' double centre line.
+  const centreLineMaterial = new THREE.MeshBasicMaterial({ color: '#c99a32', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const signalLampMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
   const clothMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85 });
   const lawnMaterial = texturize(new THREE.MeshStandardMaterial({ roughness: 1 }), groundTextures.grass, { scale: 14, bump: 0.6, key: 'lawn' });
@@ -623,10 +625,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const outskirts = planOutskirts(bounds, anchor, seed);
     // One road network for the whole map: city streets (whose ends may be
     // extended to meet the street beyond) and the suburbs' roads.
-    const roads = buildRoadGraph([
-      ...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 40) })),
-      ...outskirts.streets,
-    ]);
+    const roads = buildRoadGraph(
+      [...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 40) })), ...outskirts.streets],
+      { blockers: parks }
+    );
     const signals = planSignals(roads, rand);
     const core = { minX: bounds.minX - DISTRICT_GAP, maxX: bounds.maxX + DISTRICT_GAP, minZ: bounds.minZ - DISTRICT_GAP, maxZ: bounds.maxZ + DISTRICT_GAP };
 
@@ -636,7 +638,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(pockets, rand, trees);
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
-    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked);
+    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, parks);
     fillGaps(core, cityBlocks, parks, roads.edges, outskirts.houses, trees, rand);
     const riverGlints = buildRiver(outskirts, lampPoints, rand, trees);
     const lampGlints = createLightReflections(lampPoints);
@@ -1733,11 +1735,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   /**
    * Dresses the road network. Outside the paved city core every road gets
    * an asphalt surface (plus pavements along suburban streets and turning
-   * circles at cul-de-sacs); everywhere: centre-line dashes, zebra
-   * crossings and traffic lights at signalled junctions, and street lamps
-   * whose arms reach out over the road. Returns the lamp positions.
+   * circles at cul-de-sacs); everywhere: markings by the kind of road
+   * (arterials: double centre line and lane lines; avenues and suburban
+   * roads: a dashed centre line; local streets: none), traffic lights with a
+   * zebra crossing and stop line on each approach at signalled junctions,
+   * and street lamps whose arms reach out over the road. Returns the lamp
+   * positions.
    */
-  function buildStreets(roads, core, culs, rand, parked) {
+  function buildStreets(roads, core, culs, rand, parked, lots = []) {
     const { nodes, edges } = roads;
     const inCore = (x, z) => x > core.minX + 2 && x < core.maxX - 2 && z > core.minZ + 2 && z < core.maxZ - 2;
     const headingOf = (ux, uz) => Math.atan2(-uz, ux);
@@ -1795,28 +1800,106 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     toMesh(surface, roadMaterial);
     toMesh(walks, sidewalkMaterial);
 
-    // Markings: centre dashes, and zebra crossings where there are signals.
-    const dashes = [];
+    // Zebra crossings: one across each approach to a signalled junction,
+    // just outside the junction, with the stop line behind it. A crossing
+    // is left out where it would reach another junction, overlap another
+    // crossing or touch a park or parking lot (or the street is too short).
+    const ZEBRA_FROM = 0.5; // gap between the junction and the crossing
+    const ZEBRA_DEPTH = 2.3;
     const zebras = [];
-    for (const e of edges) {
-      if (!e.dashes) continue;
-      const ca = clearAt(e, e.a) + 1;
-      const cb = clearAt(e, e.b) + 1;
+    const stopBars = [];
+    const zebraBoxes = [];
+    const markedFrom = new Map(); // `${edge}:${node}` -> where lines may start
+    const boxOf = (cx, cz, ux, uz, along, across) => {
+      const hx = Math.abs(ux) * along + Math.abs(uz) * across;
+      const hz = Math.abs(uz) * along + Math.abs(ux) * across;
+      return { x0: cx - hx, x1: cx + hx, z0: cz - hz, z1: cz + hz };
+    };
+    const overlaps = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1;
+    const junctionBoxes = [];
+    nodes.forEach((n, ni) => {
+      if (n.edges.length > 2) junctionBoxes.push({ ni, x0: n.x - n.width / 2, x1: n.x + n.width / 2, z0: n.z - n.width / 2, z1: n.z + n.width / 2 });
+    });
+    const lotBoxes = lots.map((p) => ({ x0: p.x, x1: p.x + p.width, z0: p.y, z1: p.y + p.depth }));
+    nodes.forEach((n, ni) => {
+      if (!(n.signal >= 0)) return;
+      for (const ei of n.edges) {
+        const e = edges[ei];
+        const toward = e.b === ni ? 1 : -1;
+        const ux = e.dx * toward;
+        const uz = e.dz * toward;
+        const cl = clearAt(e, ni);
+        const other = toward > 0 ? e.a : e.b;
+        // Room for both ends' crossings and stop lines, and a gap between.
+        if (e.len < cl + clearAt(e, other) + (STOP_LINE + 1.5) * 2) continue;
+        const mid = cl + ZEBRA_FROM + ZEBRA_DEPTH / 2;
+        const cx = n.x - ux * mid;
+        const cz = n.z - uz * mid;
+        const kerbToKerb = e.width - SIDEWALK * 2;
+        const box = boxOf(cx, cz, ux, uz, ZEBRA_DEPTH / 2 + 0.3, kerbToKerb / 2);
+        if (zebraBoxes.some((z) => overlaps(z, box))) continue;
+        if (junctionBoxes.some((j) => j.ni !== ni && overlaps(j, box))) continue;
+        if (lotBoxes.some((l) => overlaps(l, box))) continue;
+        zebraBoxes.push(box);
+        markedFrom.set(`${ei}:${ni}`, cl + STOP_LINE + 0.8);
+        const rx = -uz;
+        const rz = ux;
+        const stripes = Math.max(3, Math.floor((kerbToKerb - 0.6) / 0.95));
+        for (let k = 0; k < stripes; k++) {
+          const across = (k - (stripes - 1) / 2) * 0.95;
+          zebras.push(placeMatrix(cx + rx * across, 0.16, cz + rz * across, ZEBRA_DEPTH, 1, 0.48, headingOf(ux, uz)));
+        }
+        // Stop line across the lanes coming in (the right-hand half).
+        const bar = cl + STOP_LINE - 0.25;
+        const half = kerbToKerb / 2;
+        stopBars.push(placeMatrix(n.x - ux * bar + rx * (half / 2 + 0.1), 0.16, n.z - uz * bar + rz * (half / 2 + 0.1), 0.4, 1, half - 0.2, headingOf(ux, uz)));
+      }
+    });
+
+    // Lines along each road, from past one junction's crossing to the next.
+    const dashes = [];
+    const laneDashes = [];
+    const centreLines = [];
+    const LINE_WIDTH = 0.13;
+    const dashRun = (list, e, ca, cb, offset) => {
       const usable = e.len - ca - cb;
-      if (usable <= DASH_LENGTH) continue;
+      if (usable <= DASH_LENGTH) return;
       const stepLen = DASH_LENGTH + DASH_GAP;
       const count = Math.floor((usable + DASH_GAP) / stepLen);
       const start = ca + (usable - (count * stepLen - DASH_GAP)) / 2;
       const h = headingOf(e.dx, e.dz);
+      const y = e.elev ? e.elev + 0.02 : 0.16;
       for (let i = 0; i < count; i++) {
         const t = start + i * stepLen + DASH_LENGTH / 2;
-        const y = e.elev ? e.elev + 0.02 : 0.16;
-        dashes.push(placeMatrix(e.x1 + e.dx * t, y, e.z1 + e.dz * t, DASH_LENGTH, 1, DASH_WIDTH, h));
+        list.push(placeMatrix(e.x1 + e.dx * t - e.dz * offset, y, e.z1 + e.dz * t + e.dx * offset, DASH_LENGTH, 1, offset ? DASH_WIDTH * 0.75 : DASH_WIDTH, h));
       }
-    }
+    };
+    edges.forEach((e, ei) => {
+      if (!e.dashes) return;
+      // Lines run on through a node where the road merely continues.
+      const from = (node) => markedFrom.get(`${ei}:${node}`) ?? (nodes[node].edges.length === 2 ? 0 : clearAt(e, node) + 1);
+      const ca = from(e.a);
+      const cb = from(e.b);
+      if (e.lanes === 2 && !e.elev) {
+        // Double centre line, and dashed lines between each side's lanes.
+        const usable = e.len - ca - cb;
+        if (usable > 1) {
+          const t = ca + usable / 2;
+          for (const side of [-1, 1]) {
+            const o = side * 0.17;
+            centreLines.push(placeMatrix(e.x1 + e.dx * t - e.dz * o, 0.16, e.z1 + e.dz * t + e.dx * o, usable, 1, LINE_WIDTH, headingOf(e.dx, e.dz)));
+          }
+        }
+        const [inner, outer] = laneOffsets(e);
+        for (const side of [-1, 1]) dashRun(laneDashes, e, ca, cb, (side * (inner + outer)) / 2);
+      } else {
+        dashRun(dashes, e, ca, cb, 0);
+      }
+    });
 
-    // Traffic lights: a pole on the near right corner of every approach, its
-    // arm out over the lane, the lamps facing oncoming traffic.
+    // Traffic lights: a pole on the near right corner of every approach, at
+    // the stop line, its arm out over the lane, the lamps facing oncoming
+    // traffic.
     const lampModel = createStreetLampModel();
     const signalHeads = [];
     const signalGroups = new Map();
@@ -1830,19 +1913,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const rx = -uz;
         const rz = ux;
         const cl = clearAt(e, ni);
-        // Crossing just before the junction.
-        const stripes = Math.max(3, Math.floor((e.width - 2.4) / 0.95));
-        for (let k = 0; k < stripes; k++) {
-          const across = (k - (stripes - 1) / 2) * 0.95;
-          zebras.push(placeMatrix(n.x - ux * (cl - 1.2) + rx * across, 0.16, n.z - uz * (cl - 1.2) + rz * across, 2.1, 1, 0.48, headingOf(ux, uz)));
-        }
-        const off = Math.min(2, Math.max(0.95, e.width * 0.15));
+        const back = markedFrom.has(`${ei}:${ni}`) ? STOP_LINE : 0.6;
+        const off = laneOffsets(e)[0];
         const kerb = e.width / 2 - 0.45;
         const reach = Math.max(0.9, Math.round((kerb - off) * 2) / 2);
         if (!signalGroups.has(reach)) signalGroups.set(reach, { model: createSignalModel(reach), frames: [], heads: [] });
         const group = signalGroups.get(reach);
-        const px = n.x - ux * (cl + 0.6) + rx * kerb;
-        const pz = n.z - uz * (cl + 0.6) + rz * kerb;
+        const px = n.x - ux * (cl + back) + rx * kerb;
+        const pz = n.z - uz * (cl + back) + rz * kerb;
         const heading = Math.atan2(ux, uz);
         const frame = placeMatrix(px, SLAB_HEIGHT * 0.8, pz, 1, 1, 1, heading);
         group.frames.push(frame);
@@ -1855,7 +1933,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       }
     });
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, dashes);
-    addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), zebraMaterial, zebras);
+    addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), centreLineMaterial, centreLines);
+    addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), zebraMaterial, [...zebras, ...stopBars, ...laneDashes]);
     const signalLamps = [];
     for (const group of signalGroups.values()) {
       addInstanced(group.model.frame, poleMaterial, group.frames, { castShadow: true });
@@ -1906,18 +1985,19 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addInstanced(lampModel.pole, poleMaterial, lamps, { castShadow: true });
 
     // Cars parked along the kerbs of city streets, nose to tail with gaps,
-    // facing the way the traffic on their side runs.
-    for (const e of edges) {
-      if (e.elev || (e.kind !== 'local' && e.kind !== 'avenue')) continue;
-      if (!inCore((e.x1 + e.x2) / 2, (e.z1 + e.z2) / 2)) continue;
-      const lane = Math.min(2, Math.max(0.95, e.width * 0.15));
-      const off = lane + 1.55;
-      const ca = clearAt(e, e.a) + 4.5;
-      const cb = clearAt(e, e.b) + 4.5;
+    // facing the way the traffic on their side runs: both sides of an
+    // avenue, one side of a narrow local street, none on arterials.
+    edges.forEach((e, ei) => {
+      if (e.elev || (e.kind !== 'local' && e.kind !== 'avenue')) return;
+      if (!inCore((e.x1 + e.x2) / 2, (e.z1 + e.z2) / 2)) return;
+      const off = e.width / 2 - SIDEWALK - 0.62;
+      const ca = (markedFrom.get(`${ei}:${e.a}`) ?? clearAt(e, e.a)) + 4.5;
+      const cb = (markedFrom.get(`${ei}:${e.b}`) ?? clearAt(e, e.b)) + 4.5;
       const usable = e.len - ca - cb;
-      if (usable < 6) continue;
+      if (usable < 6) return;
       const slots = Math.floor(usable / 6.2);
-      for (const side of [1, -1]) {
+      const sides = e.kind === 'avenue' ? [1, -1] : [rand() < 0.5 ? 1 : -1];
+      for (const side of sides) {
         const rx = -e.dz * side;
         const rz = e.dx * side;
         const heading = side > 0 ? headingOf(e.dx, e.dz) : headingOf(-e.dx, -e.dz);
@@ -1927,7 +2007,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           parked.add(e.x1 + e.dx * t + rx * off, 0.1, e.z1 + e.dz * t + rz * off, heading, rand);
         }
       }
-    }
+    });
     // Bins, hydrants and benches (benches face the street).
     addInstanced(
       mergeGeometries([new THREE.CylinderGeometry(0.2, 0.17, 0.6, 10).translate(0, 0.3, 0), new THREE.CylinderGeometry(0.22, 0.22, 0.05, 10).translate(0, 0.62, 0)]),
