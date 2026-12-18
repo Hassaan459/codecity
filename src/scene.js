@@ -26,7 +26,6 @@ import { QUALITY_PRESETS, DEFAULT_QUALITY } from './quality.js';
 import { createCityLighting, addGrade } from './lighting.js';
 import {
   createVehicleModels,
-  createCloudGeometry,
   createPersonModel,
   createBoatModel,
   createSignalModel,
@@ -140,7 +139,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   let pixelRatio = maxPixelRatio;
   renderer.setPixelRatio(pixelRatio);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = 1.08;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   // Shadows come only from things that never move, so the shadow map is
@@ -173,7 +172,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(pixelRatio);
   composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.35, 0.92);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.26, 0.42, 0.83);
   // Glow is soft anyway: work it out at half resolution, a quarter the cost.
   const bloomSetSize = bloom.setSize.bind(bloom);
   bloom.setSize = (w, h) => bloomSetSize(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
@@ -206,6 +205,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // A camera-centred dome (rotation only, so it never gets closer) whose colour
   // at the horizon is exactly the fog colour: the fogged ground meets it with
   // no visible seam whatever the camera angle.
+  const groundTextures = loadGroundTextures(renderer);
+  const cloudCover = { value: 1 };
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(1, 48, 24),
     new THREE.ShaderMaterial({
@@ -217,6 +218,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uMid: { value: new THREE.Color(SKY_MID) },
         uHorizon: { value: new THREE.Color(HORIZON) },
         uMoonDir: { value: MOON_DIR },
+        uDrift: { value: 0 },
+        uCloudCover: cloudCover,
+        uNoise: { value: groundTextures.grass.noise },
+        uDetail: groundTextures.detail,
       },
       vertexShader: /* glsl */ `
         varying vec3 vDir;
@@ -230,6 +235,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         uniform vec3 uMid;
         uniform vec3 uHorizon;
         uniform vec3 uMoonDir;
+        uniform float uDrift;
+        uniform float uDetail;
+        uniform float uCloudCover;
+        uniform sampler2D uNoise;
         varying vec3 vDir;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
         float vnoise(vec2 p) {
@@ -258,11 +267,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           float az = atan(d.z, d.x);
           float ridge = 0.016 + 0.02 * (0.5 + 0.5 * sin(az * 3.0 + 1.3)) * (0.65 + 0.35 * sin(az * 7.0 + 0.4))
             + 0.005 * sin(az * 19.0 + 2.0) + 0.0025 * sin(az * 41.0);
-          float hill = smoothstep(ridge + 0.0015, ridge - 0.0015, h) * smoothstep(-0.004, ridge * 0.7, h);
+          float hill = (1.0 - smoothstep(ridge - 0.0015, ridge + 0.0015, h)) * smoothstep(-0.004, ridge * 0.7, h);
           c = mix(c, uHorizon * 0.55, hill * 0.8);
           vec2 lc = vec2(az * 420.0, h * 900.0);
-          float lights = step(0.985, hash(floor(lc))) * smoothstep(0.3, 0.0, length(fract(lc) - 0.5));
-          c += vec3(1.0, 0.72, 0.4) * lights * hill * smoothstep(ridge, ridge * 0.3, h) * 0.55;
+          float lights = step(0.985, hash(floor(lc))) * (1.0 - smoothstep(0.0, 0.3, length(fract(lc) - 0.5)));
+          c += vec3(1.0, 0.72, 0.4) * lights * hill * (1.0 - smoothstep(ridge * 0.3, ridge, h)) * 0.55;
           // The moon (realism.js puts it in the same place in the reflection
           // map): a disc with dark maria and craters, dimmer towards its
           // rim, a soft halo and a wide glow. Its size in radians is MOON_R.
@@ -273,7 +282,25 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           vec2 mp = vec2(dot(d, mRight), dot(d, mUp)) / MOON_R;
           float mr = mc > 0.0 ? length(mp) : 100.0;
           float aa = max(fwidth(mr), 0.002);
-          float disc = smoothstep(1.0 + aa, 1.0 - aa, mr);
+          float disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, mr);
+          // Intersect the view ray with a high layer of wind-blown vapour.
+          // The density field is a seamless, mipmapped map shared with the ground.
+          float cover = 0.0;
+          float rim = 0.0;
+          if (h > 0.005 && uCloudCover > 0.0) {
+            vec2 uv = d.xz * vec2(0.047, 0.082) / (0.13 + h) + vec2(uDrift, 0.31);
+            vec3 n = texture2D(uNoise, uv).rgb;
+            float density = n.r * 0.73 + n.b * 0.27;
+            if (uDetail > 0.5) {
+              vec2 wisps = uv * 3.7 + vec2(-uDrift, n.g * 0.08);
+              density += 0.23 * (texture2D(uNoise, wisps).g - 0.5);
+              if (uDetail > 1.5) {
+                density += 0.1 * (texture2D(uNoise, wisps * 3.13).b - 0.5);
+                rim = clamp((density - texture2D(uNoise, uv + uMoonDir.xz * 0.004).r) * 3.0, 0.0, 1.0);
+              }
+            }
+            cover = smoothstep(0.45, 0.69, density) * smoothstep(0.005, 0.085, h) * uCloudCover;
+          }
           // Stars: two layers of fixed points (no twinkling), jittered off
           // their grid, with a spread of brightness and colour; none behind
           // the hills, in the haze or in the moon's glare.
@@ -292,15 +319,16 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             float size = L == 0 ? 0.07 + 0.025 * bright : 0.13;
             float temp = hash(id + 11.9);
             vec3 tint = temp < 0.25 ? vec3(1.0, 0.82, 0.62) : temp > 0.8 ? vec3(0.72, 0.82, 1.0) : vec3(0.92, 0.94, 1.0);
-            stars += tint * bright * smoothstep(size, 0.0, dist);
+            stars += tint * bright * (1.0 - smoothstep(0.0, size, dist));
           }
           c += stars * starMask * 0.85;
           // A faint glow band of distant stars across the high sky.
-          float band = exp(-pow(dot(d, normalize(vec3(0.35, 0.55, 0.76))) * 3.2, 2.0));
+          float bandDist = dot(d, normalize(vec3(0.35, 0.55, 0.76))) * 3.2;
+          float band = exp(-bandDist * bandDist);
           c += vec3(0.05, 0.055, 0.08) * band * fbm(vec2(az * 6.0, h * 9.0)) * smoothstep(0.08, 0.5, h);
           // Moon glow first (under the disc), then the disc itself.
           float glow = mc > 0.0 ? pow(mc, 40.0) : 0.0;
-          c += vec3(0.07, 0.08, 0.11) * glow * (1.0 - hill * 0.6);
+          c += vec3(0.065, 0.08, 0.13) * glow * (1.0 - hill * 0.6);
           c += vec3(0.11, 0.12, 0.16) * exp(-max(mr - 1.0, 0.0) * 1.6) * (1.0 - disc);
           if (disc > 0.0) {
             float maria = smoothstep(0.48, 0.66, fbm(mp * 1.7 + vec2(4.2, 1.3)));
@@ -309,6 +337,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
             vec3 surface = vec3(1.0, 0.96, 0.89) * (1.0 - 0.48 * maria) * (0.86 + 0.28 * craters) * (0.72 + 0.28 * limb);
             c = mix(c, surface * 0.95, disc);
           }
+          vec3 cloud = mix(vec3(0.073, 0.077, 0.113), vec3(0.013, 0.023, 0.052), smoothstep(0.04, 0.5, h));
+          cloud += vec3(0.078, 0.1, 0.16) * (rim + 0.28) * (0.23 + glow);
+          c = mix(c, cloud, cover * (0.82 - 0.56 * disc));
+          // Fade the lunar halo into the same fog as the distant ground.
+          c = mix(uHorizon, c, smoothstep(0.0, 0.014, h));
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -323,7 +356,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // A dim, cool sky fill and a moon: most of what you see at street level
   // comes from the city's own lamps and windows, baked into a light map
   // (lighting.js) that every lit material reads.
-  scene.add(new THREE.HemisphereLight('#8ea3d6', '#1c1812', 0.55));
+  scene.add(new THREE.HemisphereLight('#9bafdf', '#3b302e', 0.62));
 
   const moon = new THREE.DirectionalLight('#b9caff', 0.85);
   moon.castShadow = true;
@@ -342,7 +375,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const LAMP_LIGHT = new THREE.Color('#ffb46a');
 
   // --- Realism: photo textures and a night-sky reflection map -------------------
-  const groundTextures = loadGroundTextures(renderer);
   const nightEnv = createNightEnvironment(renderer);
 
   // --- Ground -------------------------------------------------------------------
@@ -359,7 +391,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const { material: buildingMaterial, depthMaterial: buildingDepthMaterial } = createBuildingMaterials(uniforms);
   // Towers reflect the night sky (strongest on their glass, which is smoother).
   buildingMaterial.envMap = nightEnv;
-  buildingMaterial.envMapIntensity = 0.7;
+  buildingMaterial.envMapIntensity = 0.89;
   const blockMaterial = new THREE.MeshStandardMaterial({ color: BLOCK_COLOR, roughness: 0.9 });
   const parkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#9db098', roughness: 1 }), groundTextures.grass, { scale: 5, bump: 0.6, key: 'park' });
   const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#3a2c22', roughness: 1 });
@@ -392,8 +424,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
-        uDeep: { value: new THREE.Color('#12254a') },
+        uDeep: { value: new THREE.Color('#132638') },
         uSky: { value: new THREE.Color(HORIZON) },
+        uMoonDir: { value: MOON_DIR },
       },
     ]),
     vertexShader: /* glsl */ `
@@ -411,6 +444,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       uniform float uTime;
       uniform vec3 uDeep;
       uniform vec3 uSky;
+      uniform vec3 uMoonDir;
+      uniform sampler2D uNoise;
+      uniform float uDetail;
       varying vec3 vWorld;
       void main() {
         vec3 view = normalize(cameraPosition - vWorld);
@@ -420,15 +456,27 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           + 0.5 * sin(p.x * 0.83 - p.y * 0.61 + t * 1.7);
         // Fade the ripples with distance so they never alias into noise.
         float detail = 1.0 - smoothstep(60.0, 260.0, length(cameraPosition - vWorld));
-        float fres = pow(1.0 - clamp(view.y, 0.0, 1.0), 3.0);
-        vec3 c = mix(uDeep, uSky * 1.15, clamp(fres + ripple * 0.04 * detail, 0.0, 1.0));
-        c += vec3(0.55, 0.62, 0.8) * smoothstep(1.1, 1.45, ripple) * 0.05 * detail;
+        vec2 waves = texture2D(uNoise, p * vec2(0.017, 0.049) + t * vec2(0.008, -0.018)).rg - 0.5;
+        if (uDetail > 0.5) {
+          waves += 0.5 * (texture2D(uNoise, p.yx * vec2(0.085, 0.024) + t * 0.011).gb - 0.5);
+        }
+        vec3 n = normalize(vec3(waves.x * 0.33, 1.0, waves.y * 0.46 + ripple * 0.045 * detail));
+        vec3 reflected = reflect(-view, n);
+        float fres = pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 3.0);
+        vec3 c = mix(uDeep, uSky * 0.9, clamp(fres + 0.09 + waves.y * 0.21, 0.0, 1.0));
+        float moon = max(0.0, dot(reflected, uMoonDir));
+        c += vec3(0.6, 0.71, 0.94) * (pow(moon, 92.0) * 0.12 + pow(moon, 510.0) * 0.75);
+        c += vec3(0.41, 0.52, 0.73) * smoothstep(0.15, 0.46, waves.x + 0.12 * ripple) * (0.018 + 0.05 * detail);
         gl_FragColor = vec4(c, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #include <fog_fragment>
       }`,
   });
+  // UniformsUtils.merge clones texture uniforms. Bind the live map after the
+  // merge so the water sees the same asynchronous load as the ground.
+  waterMaterial.uniforms.uNoise = { value: groundTextures.grass.noise };
+  waterMaterial.uniforms.uDetail = groundTextures.detail;
   const reflectionMaterial = new THREE.MeshBasicMaterial({
     map: glowTexture,
     color: '#ffb35c',
@@ -452,28 +500,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     depthWrite: false,
     fog: false,
   });
-  // Puffy 3D clouds: vertex-shaded (dark base, moonlit tops), with a faint
-  // glow of their own so they read against the night sky.
-  const cloudMaterial = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 1,
-    metalness: 0,
-    emissive: '#0c1122',
-    flatShading: false,
-    transparent: true,
-  });
-  // Clouds that drift close to the camera thin out instead of blocking the view.
-  const cloudFade = { value: new THREE.Vector2(60, 200) };
-  cloudMaterial.onBeforeCompile = (shader) => {
-    shader.uniforms.uCloudFade = cloudFade;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vCamDist;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvCamDist = -mvPosition.z;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vCamDist;\nuniform vec2 uCloudFade;')
-      .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.a *= smoothstep(uCloudFade.x, uCloudFade.y, vCamDist) * 0.92;');
-  };
-  cloudMaterial.customProgramCacheKey = () => 'codecity-cloud-v2';
   const heliMaterial = new THREE.MeshStandardMaterial({ color: '#2a2f3a', roughness: 0.5, metalness: 0.5 });
   const searchlightMaterial = new THREE.ShaderMaterial({
     transparent: true,
@@ -1742,30 +1768,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     group.add(heli, cone, pool);
     const heliState = { angle: rand() * Math.PI * 2, speed: 11 / orbit };
 
-    // Soft clouds drifting over the outskirts (kept off the city itself so
-    // they never veil it from the default view).
-    const cloudAltitude = maxHeight * 1.3 + radius * 0.25 + 40;
-    const cloudInner = radius * 0.85 + 20;
-    const cloudOuter = radius + reach * 1.9 + 120;
-    const clouds = [];
-    const cloudShapes = Array.from({ length: 8 }, () => createCloudGeometry(rand));
-    const placeCloud = (cloud) => {
-      cloud.userData.angle = rand() * Math.PI * 2;
-      cloud.userData.dist = cloudInner + rand() * (cloudOuter - cloudInner);
-      cloud.position.y = cloudAltitude + (rand() - 0.5) * 30;
-      const size = THREE.MathUtils.clamp(radius * 0.55, 70, 230) * (0.6 + rand() * 0.9);
-      cloud.scale.set(size, size * (0.6 + rand() * 0.4), size * (0.6 + rand() * 0.4));
-      cloud.rotation.y = rand() * Math.PI;
-    };
-    cloudFade.value.set(radius * 0.8 + 60, radius * 1.5 + 160);
-    for (let i = 0; i < 42; i++) {
-      const cloud = new THREE.Mesh(cloudShapes[i % cloudShapes.length], cloudMaterial);
-      placeCloud(cloud);
-      cloud.renderOrder = 2;
-      group.add(cloud);
-      clouds.push(cloud);
-    }
-
     const white = new THREE.Color('#ffffff').multiplyScalar(3);
     const red = new THREE.Color('#ff3030').multiplyScalar(2.4);
     const green = new THREE.Color('#38ff7a').multiplyScalar(2.2);
@@ -1814,13 +1816,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       geometry.attributes.position.needsUpdate = true;
       geometry.attributes.color.needsUpdate = true;
 
-      // Clouds circle slowly around the city, so they never cross it.
-      for (const cloud of clouds) {
-        const { dist } = cloud.userData;
-        cloud.userData.angle += (2.5 / dist) * delta;
-        cloud.position.x = center.x + Math.cos(cloud.userData.angle) * dist;
-        cloud.position.z = center.z + Math.sin(cloud.userData.angle) * dist;
-      }
     }
     update(0, 0);
     return { update };
@@ -2871,8 +2866,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       camera.far = far;
       camera.updateProjectionMatrix();
     }
-    scene.fog.near = distance * 0.6 + radius * 0.5;
-    scene.fog.far = distance * 1.6 + radius * 3 + 120;
+    scene.fog.near = distance * 0.65 + radius * 0.32;
+    scene.fog.far = distance * 1.48 + radius * 2.6 + 105;
   }
 
   // --- Picking & highlighting -------------------------------------------------------
@@ -3169,7 +3164,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     frameCount += 1;
 
     uniforms.uTime.value = now - growStart;
-    if (!reducedMotion) waterMaterial.uniforms.uTime.value = now;
+    if (!reducedMotion) {
+      waterMaterial.uniforms.uTime.value = now;
+      sky.material.uniforms.uDrift.value = (now * 0.00046) % 100;
+    }
 
     if (flight) stepFlight(now);
     controls.autoRotate = autoRotate && !flight;

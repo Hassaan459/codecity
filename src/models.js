@@ -6,7 +6,7 @@
 // base at y = 0, centred on the origin, facing +x (vehicles) unless noted.
 
 import * as THREE from 'three';
-import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const flat = (g) => (g.index ? g.toNonIndexed() : g);
 const merge = (parts) => {
@@ -299,59 +299,4 @@ export function createStreetLampModel() {
     head: new THREE.BoxGeometry(0.62, 0.13, 0.32).translate(1.15, 3.4, 0),
     headAt: new THREE.Vector3(1.15, 0, 0),
   };
-}
-
-// --- Clouds ---------------------------------------------------------------------
-
-/**
- * A cumulus cloud about 1 unit long: a cluster of lumpy puffs, biggest in
- * the middle, with a flat base like real fair-weather clouds. Vertex colours
- * shade it darker underneath and brighter on top. `rand` makes each shape.
- */
-export function createCloudGeometry(rand) {
-  const puffs = [];
-  const count = 11 + Math.floor(rand() * 8);
-  for (let i = 0; i < count; i++) {
-    const t = (i / (count - 1)) * 2 - 1; // -1..1 along the cloud
-    const r = (0.17 + rand() * 0.08) * (1 - 0.45 * t * t);
-    const g = new THREE.IcosahedronGeometry(r, 2);
-    const pos = g.attributes.position;
-    // Lumpy surface: push each vertex in or out a little.
-    for (let v = 0; v < pos.count; v++) {
-      const x = pos.getX(v);
-      const y = pos.getY(v);
-      const z = pos.getZ(v);
-      const n = 1 + 0.12 * Math.sin(x * 31 + i) * Math.sin(y * 27 + z * 23);
-      pos.setXYZ(v, x * n, y * n, z * n);
-    }
-    g.translate(t * 0.5 + (rand() - 0.5) * 0.1, r * 0.5 + rand() * 0.08, (rand() - 0.5) * 0.4);
-    puffs.push(g);
-  }
-  // A few smaller puffs on top for a billowing crown.
-  for (let i = 0; i < 6; i++) {
-    const r = 0.1 + rand() * 0.07;
-    const g = new THREE.IcosahedronGeometry(r, 2).translate((rand() - 0.5) * 0.5, 0.26 + rand() * 0.08, (rand() - 0.5) * 0.15);
-    puffs.push(g);
-  }
-  // Weld each puff's vertices so it shades smoothly rather than faceted.
-  const cloud = mergeGeometries(puffs.map((g) => {
-    for (const name of Object.keys(g.attributes)) if (name !== 'position') g.deleteAttribute(name);
-    return mergeVertices(g);
-  }));
-  // Flat base: nothing below y = 0.04.
-  const pos = cloud.attributes.position;
-  for (let v = 0; v < pos.count; v++) if (pos.getY(v) < 0.04) pos.setY(v, 0.04 + (pos.getY(v) - 0.04) * 0.08);
-  cloud.computeVertexNormals();
-  cloud.computeBoundingBox();
-  const top = cloud.boundingBox.max.y;
-  const colors = new Float32Array(pos.count * 3);
-  const shadow = new THREE.Color('#252c42');
-  const lit = new THREE.Color('#7f88a6');
-  const c = new THREE.Color();
-  for (let v = 0; v < pos.count; v++) {
-    c.copy(shadow).lerp(lit, Math.min(1, Math.max(0, pos.getY(v) / top)) ** 0.8);
-    c.toArray(colors, v * 3);
-  }
-  cloud.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  return cloud;
 }

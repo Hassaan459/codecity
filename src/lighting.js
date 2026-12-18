@@ -43,7 +43,7 @@ export function createCityLighting(renderer) {
     uCityLightMap: { value: null },
     uCityLightRect: { value: new THREE.Vector4(0, 0, 1, 1) }, // min x, min z, 1/width, 1/depth
     // x: light gain, y: ambient occlusion strength, z: 1 when a map is baked
-    uCityLightGain: { value: new THREE.Vector3(9, 0.8, 0) },
+    uCityLightGain: { value: new THREE.Vector3(8.4, 0.86, 0) },
   };
   let packed = null;
 
@@ -81,7 +81,7 @@ export function createCityLighting(renderer) {
         // fittings: a bright pool about as wide as the lamp is high (c^6),
         // and a faint skirt (c^2) so the road between pools isn't black.
         float c2 = h2 / (d2 + h2);
-        float e = 0.86 * c2 * c2 * c2 + 0.14 * c2;
+        float e = 0.77 * c2 * c2 * c2 + 0.23 * c2;
         e *= 1.0 - smoothstep(0.55, 1.0, sqrt(d2) / vReach); // no hard edge at the quad
         gl_FragColor = vec4(vColor * e, 0.0);
       }`,
@@ -119,8 +119,8 @@ export function createCityLighting(renderer) {
       void main() {
         vec2 q = abs(vLocal) - vHalf;
         float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0); // outside the walls
-        float occ = 1.0 - smoothstep(0.0, 3.2, dist);
-        occ *= occ;
+        float contact = 1.0 - smoothstep(0.0, 0.88, dist);
+        float occ = mix(1.0 - smoothstep(0.0, 3.6, dist), contact, 0.55);
         float spill = 1.0 - smoothstep(0.0, uReach, dist);
         gl_FragColor = vec4(vGlow * spill * spill * step(0.0, dist), occ);
       }`,
@@ -291,12 +291,11 @@ export function createCityLighting(renderer) {
       float clHigh = 1.0 - smoothstep(1.5, 6.5, clY);
       vec3 clLight = clS.rgb * clS.rgb * (${RANGE.toFixed(1)} * uCityLightGain.x) * clFace * clHigh;
       // Occlusion fades up the walls from the pavement (blocks stand 0.35 up).
-      float clOcc = clS.a * exp(-max(clY - 0.35, 0.0) * 0.45);
+      float clOcc = clS.a * exp(-max(clY - 0.35, 0.0) * 0.68);
       float clAo = 1.0 - uCityLightGain.y * clOcc;
       reflectedLight.indirectDiffuse *= clAo;
       reflectedLight.directDiffuse *= mix(1.0, clAo, 0.75);
       reflectedLight.directDiffuse += clLight * BRDF_Lambert(material.diffuseColor) * mix(1.0, clAo, 0.6);
-      if (uCityLightGain.x > 100.0) reflectedLight.directDiffuse += vec3(clS.a, clS.g * 4.0, 0.0) + vec3(0.0, 0.0, 0.3);
     }`;
 
   /** Lets a lit material (standard, Lambert or Phong) receive the baked light. */
@@ -338,7 +337,7 @@ export function createCityLighting(renderer) {
  */
 export function addGrade(outputPass) {
   const material = outputPass.material;
-  const uniforms = { uAspect: { value: 1 }, uVignette: { value: 0.26 } };
+  const uniforms = { uAspect: { value: 1 }, uVignette: { value: 0.19 } };
   Object.assign(material.uniforms, uniforms);
   const pars = /* glsl */ `
     uniform float uAspect;
@@ -351,13 +350,15 @@ export function addGrade(outputPass) {
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       // Split tone: shadows lean blue-teal, highlights lean amber.
       float hi = smoothstep(0.08, 0.7, l);
-      c *= mix(vec3(0.9, 0.97, 1.1), vec3(1.07, 1.0, 0.88), hi);
+      c *= mix(vec3(0.93, 0.98, 1.055), vec3(1.035, 1.0, 0.94), hi);
       c += vec3(0.0, 0.004, 0.014) * (1.0 - hi); // a cool lift so blacks aren't dead
       // Gentle S-curve for contrast, and a touch more saturation in the lights.
       vec3 s = clamp(c, 0.0, 1.0);
-      c = mix(c, s * s * (3.0 - 2.0 * s), 0.22);
+      c = mix(c, s * s * (3.0 - 2.0 * s), 0.14);
       float g = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(g), c, 1.0 + 0.12 * hi);
+      c = mix(vec3(g), c, 1.0 + 0.08 * hi);
+      vec3 over = max(c - 0.86, 0.0);
+      c = min(c, 0.86) + over / (1.0 + 6.0 * over);
       // Vignette.
       vec2 q = (vUv - 0.5) * vec2(uAspect, 1.0);
       c *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));

@@ -253,9 +253,9 @@ export function createNightEnvironment(renderer) {
           vec3 mid = vec3(0.04, 0.055, 0.11);
           vec3 glow = vec3(0.32, 0.2, 0.12);
           vec3 c = mix(mid, top, smoothstep(0.05, 0.7, h));
-          c = mix(c, glow, smoothstep(0.25, 0.0, abs(h)) * 0.9);
+          c = mix(c, glow, (1.0 - smoothstep(0.0, 0.25, abs(h))) * 0.9);
           // Below the horizon: the lit city itself, dim and warm.
-          c = mix(c, vec3(0.12, 0.08, 0.05), smoothstep(0.0, -0.15, h));
+          c = mix(c, vec3(0.12, 0.08, 0.05), 1.0 - smoothstep(-0.15, 0.0, h));
           // The moon, low in the south-east (MOON_DIR), with its halo.
           vec3 moonDir = ${glslVec3(MOON_DIR)};
           float mc = dot(d, moonDir);
@@ -319,11 +319,13 @@ export function createLightReflections(points, { y = 0.2, lampHeight = 4.5 } = {
       varying float vStrength;
       ${NOISE_GLSL}
       void main() {
-        float across = exp(-vUv.x * vUv.x * 14.0);
-        float along = exp(-vUv.y * vUv.y * 7.0);
-        float wet = 0.3 + 0.7 * rlPuddle(vWorld.xz);
-        float a = across * along * wet * vStrength;
-        gl_FragColor = vec4(uColor * a * 1.6, 1.0);
+        float puddle = rlPuddle(vWorld.xz);
+        float across = exp(-vUv.x * vUv.x * (18.0 + 24.0 * puddle));
+        float along = exp(-vUv.y * vUv.y * 10.0);
+        float edge = 1.0 - smoothstep(0.32, 0.5, max(abs(vUv.x), abs(vUv.y)));
+        float grain = mix(0.52, 1.0, rlNoise(vWorld.xz * 3.4));
+        float a = across * along * (0.18 + 0.82 * puddle) * vStrength * edge;
+        gl_FragColor = vec4(uColor * a * (1.5 * grain + puddle * 0.28), 1.0);
       }`,
   });
   const mesh = new THREE.InstancedMesh(geometry, material, points.length);
