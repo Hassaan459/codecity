@@ -15,7 +15,7 @@ const CACHE_PREFIX = 'codecity:v2:';
  *   tree: Array<{path: string, type: string, size?: number}>
  * }>}
  */
-export async function fetchRepoData(owner, repo, { signal } = {}) {
+export async function fetchRepoData(owner, repo, { signal, onFiles } = {}) {
   if (!owner || !repo) {
     throw new Error('Enter a repository as owner/name, for example facebook/react.');
   }
@@ -30,6 +30,7 @@ export async function fetchRepoData(owner, repo, { signal } = {}) {
     throw new Error(`GitHub didn't report a default branch for ${owner}/${repo}.`);
   }
 
+  onFiles?.();
   const treeData = await githubFetch(
     `${GITHUB_API}/repos/${repoInfo.full_name}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
     { owner, repo, signal, isTree: true }

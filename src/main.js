@@ -66,6 +66,19 @@ const els = {
 };
 
 const BASE_TITLE = document.title;
+const viewPanel = $('view-panel');
+const viewToggle = $('view-toggle');
+const restoreView = $('restore-view');
+const fullscreen = $('fullscreen');
+const exploreRegions = ['topbar', 'repo-panel', 'legend', 'view-tools'].map($);
+const compactLayout = matchMedia('(max-width: 880px)');
+
+function setCompactPanels() {
+  $('repo-overview').open = !compactLayout.matches;
+  $('legend-details').open = !compactLayout.matches;
+}
+setCompactPanels();
+compactLayout.addEventListener('change', setCompactPanels);
 
 const state = {
   mode: 'landing',
@@ -166,7 +179,10 @@ function showGraphicsStatus() {
 
 let graphicsTimer = 0;
 function setGraphicsOpen(open) {
-  if (open) setToolsOpen(false);
+  if (open) {
+    setToolsOpen(false);
+    setViewOpen(false);
+  }
   els.graphicsPanel.hidden = !open;
   els.btnGraphics.setAttribute('aria-expanded', String(open));
   clearInterval(graphicsTimer);
@@ -241,6 +257,9 @@ function setMode(mode) {
   document.body.classList.toggle('is-exploring', mode === 'explore');
   const slot = mode === 'landing' ? els.heroSlot : els.topbarSlot;
   if (els.form.parentElement !== slot) slot.appendChild(els.form);
+  $('hero').inert = mode !== 'landing';
+  setFocusView(false);
+  setViewOpen(false);
 }
 
 function showLanding() {
@@ -325,6 +344,7 @@ async function generate(raw, { push = true } = {}) {
         ? "That doesn't look like a repository. Use owner/name, like facebook/react, or paste its GitHub link."
         : 'Enter a repository as owner/name, like facebook/react.'
     );
+    els.input.setAttribute('aria-invalid', 'true');
     els.input.focus();
     return;
   }
@@ -338,14 +358,20 @@ async function generate(raw, { push = true } = {}) {
   const id = ++state.requestId;
   const { owner, repo } = parsed;
 
-  setLoading(true, `Fetching ${owner}/${repo} from GitHub`);
+  setLoading(true);
+  setBuildStage(1, `Finding ${owner}/${repo} on GitHub`);
 
   try {
-    const data = await fetchRepoData(owner, repo, { signal: abort.signal });
+    const data = await fetchRepoData(owner, repo, {
+      signal: abort.signal,
+      onFiles: () => {
+        if (id === state.requestId) setBuildStage(2, 'Reading the file list');
+      },
+    });
     if (id !== state.requestId) return;
 
     const fileCount = data.tree.reduce((n, e) => n + (e.type === 'blob' ? 1 : 0), 0);
-    setLoaderText(`Laying out ${formatNumber(fileCount)} files`);
+    setBuildStage(3, `Laying out ${formatNumber(fileCount)} files`);
     await nextPaint();
     if (id !== state.requestId) return;
 
@@ -356,9 +382,17 @@ async function generate(raw, { push = true } = {}) {
       throw new Error(`${data.fullName} has no files CodeCity can draw.`);
     }
 
+    setBuildStage(4, 'Drawing the city');
+    await nextPaint();
+    if (id !== state.requestId) return;
+
     resetExtras();
     latestData = data;
     enterExplore(data, layout);
+    if (document.activeElement === document.body || document.activeElement === $('cancel-build')) {
+      els.repoName.focus({ preventScroll: true });
+    }
+    $('build-status').textContent = `${data.fullName} is ready.`;
     if (!push) await followLink(new URLSearchParams(location.search), id);
     if (push) {
       const url = `${location.pathname}?repo=${encodeURIComponent(data.fullName).replace('%2F', '/')}`;
@@ -368,6 +402,7 @@ async function generate(raw, { push = true } = {}) {
     if (err.name === 'AbortError' || id !== state.requestId) return;
     console.error('CodeCity:', err);
     showError(err.message || 'Something went wrong while building that city. Try again.');
+    if (document.activeElement === document.body || document.activeElement === $('cancel-build')) els.input.focus();
   } finally {
     if (id === state.requestId) {
       setLoading(false);
@@ -380,18 +415,27 @@ function nextPaint() {
   return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
 
-function setLoading(isLoading, text = '') {
+function setLoading(isLoading) {
   els.form.classList.toggle('is-loading', isLoading);
+  els.form.setAttribute('aria-busy', String(isLoading));
   els.submit.disabled = isLoading;
   els.input.readOnly = isLoading;
   els.chips.forEach((chip) => (chip.disabled = isLoading));
   els.loader.hidden = !isLoading;
-  if (isLoading) setLoaderText(text);
+  if (isLoading) $('build-status').textContent = '';
 }
 
-function setLoaderText(text) {
-  els.loaderText.textContent = text;
+function setBuildStage(step, message) {
+  $('loader-progress').value = step;
+  $('loader-step').textContent = `Step ${step} of 4`;
+  els.loaderText.textContent = message;
 }
+
+$('cancel-build').addEventListener('click', () => {
+  cancelRequest();
+  $('build-status').textContent = 'City build cancelled.';
+  els.input.focus();
+});
 
 // --- Errors -----------------------------------------------------------------------
 
@@ -400,14 +444,15 @@ function showError(message) {
     els.formError.textContent = message;
     els.form.classList.add('has-error');
   } else {
-    els.toastText.textContent = message;
     els.toast.hidden = false;
+    els.toastText.textContent = message;
   }
 }
 
 function clearFormError() {
   els.formError.textContent = '';
   els.form.classList.remove('has-error');
+  els.input.removeAttribute('aria-invalid');
 }
 
 function hideToast() {
@@ -671,7 +716,7 @@ folderPicker.addEventListener('change', () => {
 // --- Hover tooltip --------------------------------------------------------------------
 
 function handleHover(index, x, y) {
-  if (index == null || !state.current) {
+  if (index == null || !state.current || !restoreView.hidden) {
     hideTooltip();
     return;
   }
@@ -697,6 +742,10 @@ function hideTooltip() {
 // --- File card --------------------------------------------------------------------------
 
 function handleSelect(index) {
+  if (!restoreView.hidden) {
+    city.select(null);
+    return;
+  }
   if (index == null) closeCard({ deselect: false });
   else openCard(index);
 }
@@ -734,7 +783,10 @@ function closeCard({ deselect = true } = {}) {
   if (deselect) city?.select(null);
 }
 
-els.cardClose.addEventListener('click', () => closeCard());
+els.cardClose.addEventListener('click', () => {
+  closeCard();
+  els.findInput.focus();
+});
 els.cardZoom.addEventListener('click', () => {
   if (state.selected != null) city.focusBuilding(state.selected);
 });
@@ -782,7 +834,10 @@ const exitExploration = $('exit-exploration');
 const cameraStatus = $('camera-status');
 
 function setCameraOpen(open) {
-  if (open) setToolsOpen(false);
+  if (open) {
+    setToolsOpen(false);
+    setViewOpen(false);
+  }
   cameraPanel.hidden = !open;
   cameraToggle.setAttribute('aria-expanded', String(open));
 }
@@ -848,10 +903,70 @@ for (const button of moveTools.querySelectorAll('[data-move]')) {
   }
 }
 
+// --- Display controls ---------------------------------------------------------------------
+
+function setViewOpen(open) {
+  viewPanel.hidden = !open;
+  viewToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    setToolsOpen(false);
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+    $('view-status').textContent = '';
+    $('view-close').focus();
+  }
+}
+
+function closeView() {
+  setViewOpen(false);
+  viewToggle.focus();
+}
+
+function setFocusView(enabled) {
+  const exploring = state.mode === 'explore';
+  document.body.classList.toggle('is-focus-view', enabled);
+  exploreRegions.forEach(region => { region.inert = !exploring || enabled; });
+  restoreView.hidden = !enabled;
+  if (enabled) {
+    setViewOpen(false);
+    setToolsOpen(false);
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+    if (city.explorationMode() !== 'orbit') city.setExploration('orbit');
+    closeCard();
+    hideTooltip();
+    restoreView.focus();
+  }
+}
+
+function restorePanels() {
+  setFocusView(false);
+  viewToggle.focus();
+}
+
+viewToggle.addEventListener('click', () => viewPanel.hidden ? setViewOpen(true) : closeView());
+$('view-close').addEventListener('click', closeView);
+$('focus-view').addEventListener('click', () => setFocusView(true));
+restoreView.addEventListener('click', restorePanels);
+
+fullscreen.hidden = !document.fullscreenEnabled;
+fullscreen.addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+    $('view-status').textContent = '';
+  } catch {
+    $('view-status').textContent = 'Fullscreen is unavailable in this browser window.';
+  }
+});
+document.addEventListener('fullscreenchange', () => {
+  fullscreen.textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Enter fullscreen';
+});
+
 // --- Hint -----------------------------------------------------------------------------------
 
 function showHint() {
-  els.hint.textContent = 'Drag to orbit, right-drag to pan, scroll to zoom. Click a building to see its file.';
+  els.hint.textContent = 'Drag to orbit · Scroll to zoom · Select a building for details';
   els.hint.classList.remove('is-gone');
   clearTimeout(state.hintTimer);
   state.hintTimer = setTimeout(() => els.hint.classList.add('is-gone'), 9000);
@@ -872,7 +987,8 @@ els.form.addEventListener('submit', (event) => {
 });
 
 els.input.addEventListener('input', () => {
-  if (els.form.classList.contains('has-error')) clearFormError();
+  clearFormError();
+  hideToast();
 });
 
 for (const chip of els.chips) {
@@ -886,9 +1002,13 @@ els.homeLink.addEventListener('click', (event) => {
   event.preventDefault();
   history.pushState({}, '', location.pathname);
   showLanding();
+  els.input.focus();
 });
 
-els.toastClose.addEventListener('click', hideToast);
+els.toastClose.addEventListener('click', () => {
+  hideToast();
+  els.input.focus();
+});
 
 window.addEventListener('popstate', () => {
   const repo = new URLSearchParams(location.search).get('repo');
@@ -901,11 +1021,21 @@ window.addEventListener('popstate', () => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return;
+  if (event.key === 'Escape' && !viewPanel.hidden) {
+    closeView();
+    return;
+  }
+  if (event.key === 'Escape' && !restoreView.hidden) {
+    restorePanels();
+    return;
+  }
+  if (!restoreView.hidden) return;
   // Text boxes only: a focused radio button (graphics panel) isn't typing.
   const typing = event.target instanceof HTMLInputElement && !['radio', 'checkbox'].includes(event.target.type);
   if (event.key === 'Escape' && !toolsPanel.hidden) {
     setToolsOpen(false);
-    $('open-tools').focus();
+    toolsTrigger.focus();
     return;
   }
   if (event.key === 'Escape' && city && city.explorationMode() !== 'orbit') {
@@ -924,10 +1054,14 @@ document.addEventListener('keydown', (event) => {
       els.btnGraphics.focus();
       return;
     }
-    if (!els.card.hidden) closeCard();
+    if (!els.card.hidden) {
+      const focused = els.card.contains(document.activeElement);
+      closeCard();
+      if (focused) els.findInput.focus();
+    }
     hideToast();
   }
-  if (event.key === '/' && !typing && state.mode === 'explore') {
+  if (event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey && !typing && state.mode === 'explore') {
     event.preventDefault();
     els.findInput.focus();
   }
@@ -947,20 +1081,33 @@ let importRequest;
 let recording;
 let linkedRevision;
 
-function setToolsOpen(open) {
+const toolsToggle = $('open-tools');
+const videoToggle = $('open-video');
+let toolsTrigger = toolsToggle;
+
+function setToolsOpen(open, trigger = toolsTrigger) {
+  toolsTrigger = trigger;
   toolsPanel.hidden = !open;
-  $('open-tools').setAttribute('aria-expanded', String(open));
+  toolsToggle.setAttribute('aria-expanded', String(open));
+  videoToggle.setAttribute('aria-expanded', String(open));
   if (open) {
     setCameraOpen(false);
     setGraphicsOpen(false);
-    $('close-tools').focus();
+    setViewOpen(false);
+    if (trigger === videoToggle) {
+      (videoButton.disabled ? exportStatus : videoButton).focus();
+    } else {
+      toolsPanel.scrollTop = 0;
+      $('close-tools').focus();
+    }
   }
 }
 
-$('open-tools').addEventListener('click', () => setToolsOpen(toolsPanel.hidden));
+toolsToggle.addEventListener('click', () => setToolsOpen(toolsPanel.hidden || toolsTrigger !== toolsToggle, toolsToggle));
+videoToggle.addEventListener('click', () => setToolsOpen(toolsPanel.hidden || toolsTrigger !== videoToggle, videoToggle));
 $('close-tools').addEventListener('click', () => {
   setToolsOpen(false);
-  $('open-tools').focus();
+  toolsTrigger.focus();
 });
 
 function applyPreferences(save) {
@@ -1218,7 +1365,7 @@ videoButton.addEventListener('click', () => {
       clearTimeout(timer);
       stream.getTracks().forEach(track => track.stop());
       recording = null;
-      videoButton.textContent = 'Record tour';
+      videoButton.textContent = 'Record tour video';
       if (repo !== latestData) return;
       if (city.explorationMode() === 'tour') city.setExploration('orbit');
       if (!chunks.length) {

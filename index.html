@@ -21,10 +21,10 @@
 
   <!-- Landing: the wordmark sits over a live demo skyline like a city sign. -->
   <main class="hero" id="hero">
-    <h1 class="hero__title">CodeCity</h1>
+    <h1 class="hero__title">Code<span>City</span></h1>
     <p class="hero__lede">
-      Any GitHub repository, rebuilt as a city at night. Folders become districts,
-      files become buildings, and the bigger the file, the taller it stands.
+      Explore a GitHub repository as a city at night. Folders become districts,
+      and bigger files become taller buildings.
     </p>
     <div class="hero__form-slot" id="hero-form-slot">
       <form class="repo-form" id="repo-form" autocomplete="off" novalidate>
@@ -50,30 +50,37 @@
   </main>
 
   <!-- Explore mode chrome -->
-  <header class="topbar" id="topbar">
+  <header class="topbar" id="topbar" inert>
     <a class="topbar__mark" href="./" id="home-link" aria-label="CodeCity home">CodeCity</a>
     <div class="topbar__form-slot" id="topbar-form-slot"></div>
+    <button type="button" class="btn btn--ghost" id="view-toggle" aria-controls="view-panel" aria-expanded="false">View</button>
   </header>
 
-  <aside class="panel repo-panel" id="repo-panel" aria-label="Repository">
+  <aside class="panel repo-panel" id="repo-panel" aria-label="Repository" inert>
     <a class="repo-panel__name" id="repo-name" target="_blank" rel="noopener"></a>
-    <p class="repo-panel__desc" id="repo-desc"></p>
-    <a class="repo-branch" id="repo-branch" target="_blank" rel="noopener" aria-label="View default branch on GitHub"></a>
-    <dl class="figures">
-      <div><dt>Files</dt><dd id="stat-files"></dd></div>
-      <div><dt>Districts</dt><dd id="stat-districts"></dd></div>
-      <div><dt>Total size</dt><dd id="stat-size"></dd></div>
-      <div><dt>Stars</dt><dd id="stat-stars"></dd></div>
-    </dl>
-    <button type="button" class="tallest" id="tallest-btn">
-      <span class="tallest__lead">Tallest building</span>
-      <span class="tallest__name" id="tallest-name"></span>
-    </button>
-    <p class="repo-panel__warn" id="truncated-note" hidden>
-      This repository is very large, so GitHub sent only part of its file list. Some files are missing from the city.
-    </p>
-    <button class="tool-link" id="open-tools" aria-controls="city-tools" aria-expanded="false">History, sharing &amp; exports ↗</button>
+    <details class="repo-overview" id="repo-overview" open>
+      <summary>Repository overview</summary>
+      <p class="repo-panel__desc" id="repo-desc"></p>
+      <a class="repo-branch" id="repo-branch" target="_blank" rel="noopener" aria-label="View default branch on GitHub"></a>
+      <dl class="figures">
+        <div><dt>Files</dt><dd id="stat-files"></dd></div>
+        <div><dt>Districts</dt><dd id="stat-districts"></dd></div>
+        <div><dt>Total size</dt><dd id="stat-size"></dd></div>
+        <div><dt>Stars</dt><dd id="stat-stars"></dd></div>
+      </dl>
+      <button type="button" class="tallest" id="tallest-btn">
+        <span class="tallest__lead">Tallest building</span>
+        <span class="tallest__name" id="tallest-name"></span>
+      </button>
+      <p class="repo-panel__warn" id="truncated-note" hidden>
+        This repository is very large, so GitHub sent only part of its file list. Some files are missing from the city.
+      </p>
+    </details>
     <p id="snapshot-note" class="snapshot-note" hidden></p>
+    <div class="repo-tool-links">
+      <button type="button" class="tool-link" id="open-tools" aria-controls="city-tools" aria-expanded="false">History &amp; sharing</button>
+      <button type="button" class="tool-link" id="open-video" aria-controls="city-tools" aria-expanded="false">Video export</button>
+    </div>
     <details class="file-view">
       <summary>File view and folders</summary>
       <label><input type="checkbox" id="source-only" /> Source only</label>
@@ -100,9 +107,11 @@
     <ul id="file-suggestions" role="listbox" aria-label="Matching files" hidden></ul>
   </aside>
 
-  <aside class="panel legend" id="legend" aria-label="Building colours">
-    <p class="legend__title">Colour shows file type</p>
-    <ul class="legend__list" id="legend-list"></ul>
+  <aside class="panel legend" id="legend" aria-label="Building colours" inert>
+    <details id="legend-details" open>
+      <summary class="legend__title">File types</summary>
+      <ul class="legend__list" id="legend-list"></ul>
+    </details>
   </aside>
 
   <section class="panel file-card" id="file-card" aria-live="polite" hidden>
@@ -122,7 +131,7 @@
     </div>
   </section>
 
-  <nav class="view-tools" id="view-tools" aria-label="View controls">
+  <nav class="view-tools" id="view-tools" aria-label="View controls" inert>
     <button type="button" class="icon-btn" id="btn-explore" data-tip="Camera modes" aria-label="Camera modes" aria-expanded="false" aria-controls="explore-tools">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M16 4l-4.1 12-2.6-5.3L4 8.1z"/></svg>
     </button>
@@ -184,9 +193,9 @@
     <label><input type="checkbox" id="brand-shot" /> Include repository name in PNG</label>
     <div class="tool-actions">
       <button class="btn btn--ghost" id="large-shot">High-res PNG</button>
-      <button class="btn btn--ghost" id="tour-video">Record tour</button>
+      <button type="button" class="btn btn--ghost" id="tour-video" aria-describedby="export-status">Record tour video</button>
     </div>
-    <p id="export-status" role="status"></p>
+    <p id="export-status" role="status" tabindex="-1"></p>
     <div id="export-preview" hidden>
       <a id="save-export" class="tool-link" download>Save again</a>
       <img id="image-preview" alt="Exported city" hidden />
@@ -236,6 +245,25 @@
     <p id="camera-status" role="status"></p>
   </section>
 
+  <section class="panel view-panel" id="view-panel" aria-labelledby="view-title" hidden>
+    <div class="tools-heading">
+      <h2 id="view-title">View</h2>
+      <button type="button" class="tool-link" id="view-close" aria-label="Close view settings">Close</button>
+    </div>
+    <div class="tool-actions">
+      <button type="button" class="btn btn--ghost" id="fullscreen" hidden>Enter fullscreen</button>
+      <button type="button" class="btn btn--ghost" id="focus-view">Hide panels</button>
+    </div>
+    <p id="view-status" role="status"></p>
+    <h3>Explore a city</h3>
+    <ul class="view-guide">
+      <li>Drag to orbit. Scroll or pinch to zoom.</li>
+      <li>Select a building for file details, or use Find a file.</li>
+      <li>Use Camera modes to walk, fly or tour the city.</li>
+    </ul>
+  </section>
+  <button type="button" class="btn btn--ghost" id="restore-view" hidden>Show panels</button>
+
   <p class="hint" id="hint"></p>
 
   <div class="tooltip" id="tooltip" role="tooltip" hidden>
@@ -243,13 +271,20 @@
     <span class="tooltip__meta" id="tooltip-meta"></span>
   </div>
 
-  <div class="loader" id="loader" role="status" aria-live="polite" hidden>
-    <span class="spinner" aria-hidden="true"></span>
-    <span id="loader-text"></span>
+  <div class="loader panel" id="loader" hidden>
+    <div class="loader__row">
+      <div>
+        <p class="loader__step" id="loader-step"></p>
+        <p id="loader-text" role="status" aria-atomic="true"></p>
+      </div>
+      <button type="button" class="btn btn--ghost" id="cancel-build">Cancel</button>
+    </div>
+    <progress id="loader-progress" max="4" value="0" aria-label="City build stage"></progress>
   </div>
+  <p class="sr-only" id="build-status" role="status"></p>
 
-  <div class="toast" id="toast" role="alert" hidden>
-    <p id="toast-text"></p>
+  <div class="toast" id="toast" hidden>
+    <p id="toast-text" role="alert"></p>
     <button type="button" class="icon-btn" id="toast-close" aria-label="Dismiss">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg>
     </button>
