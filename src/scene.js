@@ -198,6 +198,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   controls.autoRotateSpeed = 0.35;
   controls.addEventListener('start', () => {
     flight = null;
+    if (exploration === 'tour') changeExploration('orbit');
     onInteract?.();
   });
 
@@ -656,6 +657,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Building the city ------------------------------------------------------------
 
   function clearCity() {
+    clearFolderLabel();
     const meshes = [];
     cityGroup.traverse((obj) => {
       if (obj !== cityGroup) meshes.push(obj);
@@ -747,7 +749,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const people = buildPedestrians(cityBlocks, rand, lateGroup);
     const sky = buildSkyTraffic(center, downtown, radius, bounds.maxHeight, outskirts.reach, rand);
 
-    const labels = buildLabels(districts);
+    const labels = buildLabels(districts, buildings, towers.centers);
     bakeCityLight(buildings, outskirts.houses);
 
     city = {
@@ -769,6 +771,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       ...towers,
     };
     city.grid = buildCollisionGrid(buildings, towers.centers);
+    city.roads = roads.edges;
+    city.river = outskirts.river;
+    changeExploration('orbit');
 
     fitShadowToCity(center, radius, bounds.maxHeight);
     shadowFrames = 3;
@@ -2769,15 +2774,41 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return { update };
   }
 
-  function buildLabels(districts) {
-    const ranked = districts
-      .map((d, index) => ({ d, index }))
-      .sort((a, b) => b.d.fileCount - a.d.fileCount)
-      .slice(0, LABEL_LIMIT);
+  function buildLabels(districts, buildings, centers) {
+    const groups = new Map();
+    buildings.forEach((building, i) => {
+      const parts = building.path.split('/');
+      const district = districts[building.district]?.name;
+      for (let depth = 1; depth < Math.min(parts.length, 6); depth++) {
+        const name = parts.slice(0, depth).join('/');
+        if (!district || !name.startsWith(district + '/')) continue;
+        if (!groups.has(name)) groups.set(name, { name, district, x: 0, y: 0, width: 0, depth: 0, fileCount: 0, maxHeight: 0, nested: true });
+        const group = groups.get(name);
+        group.fileCount++;
+        group.x += centers[i * 3];
+        group.y += centers[i * 3 + 1];
+        group.maxHeight = Math.max(group.maxHeight, building.height);
+      }
+    });
+    const byDistrict = new Map();
+    for (const group of groups.values()) {
+      if (group.fileCount < 3) continue;
+      if (!byDistrict.has(group.district)) byDistrict.set(group.district, []);
+      byDistrict.get(group.district).push(group);
+    }
+    const nested = [...byDistrict.values()].flatMap(entries =>
+      entries.sort((a, b) => b.fileCount - a.fileCount || a.name.length - b.name.length).slice(0, 18));
+    for (const group of nested) {
+      group.x /= group.fileCount;
+      group.y /= group.fileCount;
+    }
+    const ranked = [...districts].sort((a, b) => b.fileCount - a.fileCount).slice(0, LABEL_LIMIT);
+    return [...ranked, ...nested].map(makeCityLabel);
+  }
 
-    return ranked.map(({ d }, priority) => {
+  function makeCityLabel(d) {
       const el = document.createElement('div');
-      el.className = 'district-label';
+      el.className = d.nested ? 'district-label district-label--nested is-hidden' : 'district-label';
       const name = document.createElement('span');
       name.className = 'district-label__name';
       name.textContent = d.name;
@@ -2790,8 +2821,14 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       obj.position.set(d.x + d.width / 2, SLAB_HEIGHT + d.maxHeight + 2.5, d.y + d.depth / 2);
       obj.center.set(0.5, 1);
       scene.add(obj);
-      return { obj, el, priority, w: 0, h: 0 };
-    });
+      return { obj, el, name: d.name, nested: d.nested, w: 0, h: 0 };
+  }
+
+  function clearFolderLabel() {
+    if (!city?.folderLabel) return;
+    city.folderLabel.obj.removeFromParent();
+    city.folderLabel.el.remove();
+    city.folderLabel = null;
   }
 
   function fitShadowToCity(center, radius, maxHeight) {
@@ -2985,6 +3022,136 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     scene.fog.far = distance * 1.48 + radius * 2.6 + 105;
   }
 
+  // --- Exploration ---------------------------------------------------------------
+  let exploration = 'orbit';
+  let modeChanged;
+  let tourStart;
+  let tourView;
+  let drag = null;
+  let speed = 1;
+  let yaw = 0, pitch = 0;
+  const movement = new Set();
+  const lookDirection = new THREE.Vector3();
+  const move = new THREE.Vector3();
+  const explorationKeys = { w: 'forward', arrowup: 'forward', s: 'back', arrowdown: 'back',
+    a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', e: 'up', q: 'down' };
+
+  function isSolid(x, y, z) {
+    const nearby = city.grid.get(`${Math.floor(x / COLLISION_CELL)},${Math.floor(z / COLLISION_CELL)}`) || [];
+    return nearby.some(i => {
+      const building = city.buildings[i];
+      const r = city.centers[i * 3 + 2] + 0.35;
+      return y < SLAB_HEIGHT + building.height + 0.5 &&
+        Math.abs(x - city.centers[i * 3]) < r && Math.abs(z - city.centers[i * 3 + 1]) < r;
+    });
+  }
+
+  function dryGround(x, z) {
+    const river = city.river;
+    if (!river || river.samples.length < 2) return true;
+    const across = river.axis === 'x' ? x : z;
+    const along = river.axis === 'x' ? z : x;
+    const samples = river.samples;
+    const f = THREE.MathUtils.clamp((along - samples[0].a) / (samples[1].a - samples[0].a), 0, samples.length - 1.001);
+    const i = Math.floor(f);
+    const near = THREE.MathUtils.lerp(samples[i].near, samples[i + 1].near, f - i);
+    const far = THREE.MathUtils.lerp(samples[i].far, samples[i + 1].far, f - i);
+    return across < Math.min(near, far) - 0.6 || across > Math.max(near, far) + 0.6;
+  }
+
+  function changeExploration(mode) {
+    if (!city || !['orbit', 'walk', 'fly', 'tour'].includes(mode)) return false;
+    if (mode === 'tour' && reducedMotion) return false;
+    const previous = exploration;
+    exploration = mode;
+    movement.clear();
+    drag = null;
+    flight = null;
+    controls.enabled = mode === 'orbit';
+    if (mode === 'orbit' && previous !== 'orbit') {
+      flyTo(cityView(), 0);
+    }
+    if (mode === 'walk' || mode === 'fly') {
+      setHover(null);
+      onHover?.(null, 0, 0);
+      camera.getWorldDirection(lookDirection);
+      yaw = Math.atan2(lookDirection.x, lookDirection.z);
+      pitch = Math.asin(lookDirection.y);
+      if (mode === 'walk') {
+        let best = Infinity;
+        let spawn = null;
+        for (const road of city.roads) {
+          if (road.elev) continue;
+          const x = (road.x1 + road.x2) / 2, z = (road.z1 + road.z2) / 2;
+          const distance = Math.hypot(x - city.downtown.x, z - city.downtown.z);
+          if (distance >= best || isSolid(x, 1.8, z) || !dryGround(x, z)) continue;
+          best = distance;
+          spawn = { x, z, yaw: Math.atan2(road.dx, road.dz) };
+        }
+        if (!spawn) {
+          changeExploration('orbit');
+          return false;
+        }
+        camera.position.set(spawn.x, 1.8, spawn.z);
+        yaw = spawn.yaw;
+        pitch = 0;
+      }
+    }
+    if (mode === 'tour') {
+      tourStart = clock.getElapsedTime();
+      tourView = currentView();
+    }
+    modeChanged?.(mode);
+    return true;
+  }
+
+  function exploreFrame(delta, now) {
+    if (exploration === 'tour') {
+      const overview = cityView();
+      const time = now - tourStart;
+      const blend = easeInOutCubic(Math.min(1, time / 3));
+      overview.azimuth = tourView.azimuth + time * 0.09;
+      overview.polar = THREE.MathUtils.lerp(tourView.polar, 0.94 + 0.12 * Math.sin(time * 0.22), blend);
+      overview.radius = THREE.MathUtils.lerp(tourView.radius, overview.radius * (0.92 + 0.08 * Math.cos(time * 0.2)), blend);
+      overview.target.lerp(tourView.target, 1 - blend);
+      applyView(overview);
+      resolveCameraCollision();
+      return;
+    }
+    const walking = exploration === 'walk';
+    const p = camera.position;
+    const forward = Number(movement.has('forward')) - Number(movement.has('back'));
+    const right = Number(movement.has('right')) - Number(movement.has('left'));
+    const up = walking ? 0 : Number(movement.has('up')) - Number(movement.has('down'));
+    lookDirection.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    move.set(Math.sin(yaw) * forward - Math.cos(yaw) * right,
+      up + (walking ? 0 : lookDirection.y * forward),
+      Math.cos(yaw) * forward + Math.sin(yaw) * right).normalize();
+    move.multiplyScalar(delta * (walking ? 4 : 24) * speed);
+    const { bounds } = city;
+    const margin = DISTRICT_GAP * 2;
+    const ny = walking ? 1.8 : THREE.MathUtils.clamp(p.y + move.y, 1.8, bounds.maxHeight + city.radius * 4 + 100);
+    if (!isSolid(p.x, ny, p.z)) p.y = ny;
+    const nx = THREE.MathUtils.clamp(p.x + move.x, bounds.minX - margin, bounds.maxX + margin);
+    const nz = THREE.MathUtils.clamp(p.z + move.z, bounds.minZ - margin, bounds.maxZ + margin);
+    if (!isSolid(nx, p.y, p.z) && (!walking || dryGround(nx, p.z))) p.x = nx;
+    if (!isSolid(p.x, p.y, nz) && (!walking || dryGround(p.x, nz))) p.z = nz;
+    controls.target.copy(p).addScaledVector(lookDirection, Math.max(10, city.radius * 0.14));
+    camera.lookAt(controls.target);
+  }
+
+  const manualView = () => exploration === 'walk' || exploration === 'fly';
+  window.addEventListener('keydown', event => {
+    if (!manualView() || event.altKey || event.ctrlKey || event.metaKey ||
+      event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    const direction = explorationKeys[event.key.toLowerCase()];
+    if (!direction) return;
+    movement.add(direction);
+    event.preventDefault();
+  });
+  window.addEventListener('keyup', event => movement.delete(explorationKeys[event.key.toLowerCase()]));
+  window.addEventListener('blur', () => { movement.clear(); drag = null; });
+
   // --- Picking & highlighting -------------------------------------------------------
 
   const pointer = { ndc: new THREE.Vector2(), clientX: 0, clientY: 0, dirty: false, down: null, type: 'mouse', inside: false };
@@ -3094,13 +3261,29 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     onHover?.(null, 0, 0);
   });
   canvas.addEventListener('pointerdown', (event) => {
+    if (manualView() && event.isPrimary && event.button === 0) {
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+      return;
+    }
     pointer.down = { x: event.clientX, y: event.clientY, t: performance.now() };
     if (event.pointerType !== 'mouse') {
       setHover(null);
       onHover?.(null, 0, 0);
     }
   });
+  canvas.addEventListener('pointermove', event => {
+    if (drag?.id !== event.pointerId) return;
+    yaw -= (event.clientX - drag.x) * 0.003;
+    pitch = THREE.MathUtils.clamp(pitch + (event.clientY - drag.y) * 0.003, -1.42, 1.42);
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+  });
+  canvas.addEventListener('lostpointercapture', event => {
+    if (drag?.id === event.pointerId) drag = null;
+  });
   canvas.addEventListener('pointerup', (event) => {
+    if (manualView()) return;
     const down = pointer.down;
     pointer.down = null;
     if (!down || !interactive) return;
@@ -3112,7 +3295,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     onSelect?.(i);
   });
   canvas.addEventListener('dblclick', (event) => {
-    if (!interactive) return;
+    if (!interactive || manualView()) return;
     setNdcFromEvent(event);
     const i = pick(pointer.ndc);
     if (i != null) flyTo(buildingView(i), 1.2);
@@ -3121,10 +3304,24 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Label decluttering -----------------------------------------------------------
   // Labels are ranked by file count; a label that would overlap a more
   // important one on screen fades out until there's room for it again.
+  const labelObstacles = ['repo-panel', 'legend', 'file-card', 'view-tools', 'repo-form', 'graphics-panel', 'explore-tools']
+    .map(id => document.getElementById(id));
   function declutterLabels(width, height) {
     if (!city?.labels?.length) return;
+    if (!labelsWanted) return;
     const placed = [];
-    for (const label of city.labels) {
+    for (const element of labelObstacles) {
+      if (!element || element.hidden) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width && rect.height) placed.push({ x: rect.left - 3, y: rect.top - 3, w: rect.width + 6, h: rect.height + 6 });
+    }
+    const folder = city.folderLabel;
+    const labels = folder ? [folder, ...city.labels.filter(label => label.name !== folder.name)] : city.labels;
+    for (const label of labels) {
+      if (label !== folder && label.nested && camera.position.distanceToSquared(label.obj.position) > 225 * 225) {
+        label.el.classList.add('is-hidden');
+        continue;
+      }
       tmpVec.copy(label.obj.position).project(camera);
       const offscreen = tmpVec.z > 1 || tmpVec.x < -1.2 || tmpVec.x > 1.2 || tmpVec.y < -1.2 || tmpVec.y > 1.2;
       if (offscreen) {
@@ -3284,18 +3481,21 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       sky.material.uniforms.uDrift.value = (now * 0.00046) % 100;
     }
 
-    if (flight) stepFlight(now);
-    controls.autoRotate = autoRotate && !flight;
-    // Close up, keep the view aerial (over the rooftops) so neighbouring
-    // towers can't fill the screen; zoomed out, allow a low horizon view.
-    // The limit follows zoom continuously, so it never snaps.
-    const zoomDistance = camera.position.distanceTo(controls.target);
-    controls.maxPolarAngle = THREE.MathUtils.degToRad(
-      THREE.MathUtils.lerp(68, 83, THREE.MathUtils.clamp((zoomDistance - 25) / 175, 0, 1))
-    );
-    controls.update(delta);
-    clampTarget();
-    resolveCameraCollision();
+    if (city && exploration !== 'orbit') exploreFrame(delta, now);
+    else {
+      if (flight) stepFlight(now);
+      controls.autoRotate = autoRotate && !flight;
+      // Close up, keep the view aerial (over the rooftops) so neighbouring
+      // towers can't fill the screen; zoomed out, allow a low horizon view.
+      // The limit follows zoom continuously, so it never snaps.
+      const zoomDistance = camera.position.distanceTo(controls.target);
+      controls.maxPolarAngle = THREE.MathUtils.degToRad(
+        THREE.MathUtils.lerp(68, 83, THREE.MathUtils.clamp((zoomDistance - 25) / 175, 0, 1))
+      );
+      controls.update(delta);
+      clampTarget();
+      resolveCameraCollision();
+    }
     updateDepthAndFog();
 
     if (city) {
@@ -3326,7 +3526,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Raycasting thousands of instances is the costliest per-frame job, so
     // cap it at ~30 checks a second however fast the mouse moves.
-    if (pointer.dirty && pointer.inside && !pointer.down && pointer.type === 'mouse' && now - lastPick > 0.033) {
+    if (!manualView() && pointer.dirty && pointer.inside && !pointer.down && pointer.type === 'mouse' && now - lastPick > 0.033) {
       pointer.dirty = false;
       lastPick = now;
       const i = pick(pointer.ndc);
@@ -3382,12 +3582,40 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         lodItems: currentLods.map((l) => l.sets.reduce((n, set) => n + (set ? set.n : 0), 0)),
       };
     },
+    setExploration: changeExploration,
+    onExplorationChange(callback) { modeChanged = callback; },
+    explorationMode: () => exploration,
+    setMoveSpeed(value) { speed = THREE.MathUtils.clamp(value, 0.5, 2); },
+    moveDirection(direction, pressed) { if (pressed) movement.add(direction); else movement.delete(direction); },
     frameCity(animated = true) {
       if (!city) return;
+      clearFolderLabel();
+      if (exploration !== 'orbit') changeExploration('orbit');
       flyTo(cityView(), animated ? FLIGHT_DURATION : 0);
+    },
+    focusFiles(indices, name) {
+      if (!city || !indices.length) return;
+      if (exploration !== 'orbit') changeExploration('orbit');
+      const area = new THREE.Box3();
+      for (const index of indices) {
+        const b = city.buildings[index];
+        const x = city.centers[index * 3], z = city.centers[index * 3 + 1];
+        const r = city.centers[index * 3 + 2];
+        area.expandByPoint(tmpVec.set(x - r, 0, z - r));
+        area.expandByPoint(tmpVec.set(x + r, b.height, z + r));
+      }
+      const target = area.getCenter(new THREE.Vector3());
+      const extent = area.getSize(new THREE.Vector3());
+      clearFolderLabel();
+      city.folderLabel = makeCityLabel({ name, x: target.x, y: target.z, width: 0, depth: 0,
+        maxHeight: area.max.y, fileCount: indices.length, nested: true });
+      const aperture = Math.min(1, camera.aspect) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const distance = Math.max(22, extent.length() * 0.57 / aperture);
+      flyTo({ target, radius: Math.min(distance, controls.maxDistance), polar: 0.89, azimuth: currentView().azimuth });
     },
     focusBuilding(index) {
       if (!city || index == null) return;
+      if (exploration !== 'orbit') changeExploration('orbit');
       flyTo(buildingView(index), 1.3);
     },
     select(index) {

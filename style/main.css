@@ -998,7 +998,7 @@ body.is-exploring .legend {
 }
 
 body.is-exploring .socials {
-  right: calc(var(--gutter) + 216px);
+  right: calc(var(--gutter) + 258px);
 }
 
 /* Narrower windows: on the landing page the hero can reach the right
@@ -1296,3 +1296,51 @@ body.is-landing .loader {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Camera and optional city tools */
+.city-options {
+  position: fixed;
+  z-index: 26;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(82px, calc(74px + env(safe-area-inset-bottom)));
+  width: min(290px, calc(100vw - 32px));
+  max-height: min(66vh, calc(100dvh - 155px));
+  overflow: auto;
+  padding: 12px;
+  font-size: 0.84rem;
+}
+.city-options p { margin: 8px 0; }
+.city-options p:empty { display: none; }
+.city-options select, .move-pad button, .city-options input[type="text"] {
+  background: #151d2e;
+  color: #f1f5fd;
+  border: 1px solid #52627e;
+  border-radius: 7px;
+  padding: 7px;
+  min-height: 38px;
+  font: inherit;
+}
+.city-options select { margin: 3px 0 3px 6px; }
+.move-pad { display: flex; gap: 4px; flex-wrap: wrap; }
+.move-pad button { min-width: 44px; touch-action: none; }
+.city-options .btn { margin-top: 6px; }
+#explore-tools [hidden], .city-options[hidden] { display: none; }
+.file-view { font-size: 0.79rem; margin: 8px 0; }
+.file-view summary { cursor: pointer; min-height: 30px; display: list-item; }
+.file-view fieldset { display: flex; flex-wrap: wrap; gap: 4px 9px; border: 0; padding: 4px 0; }
+.file-view label { line-height: 1.8; }
+.file-view input { accent-color: #ffb443; }
+.file-view select {
+  width: 100%; max-width: 100%; padding: 6px; background: #121a28; color: #f3f7ff;
+  border: 1px solid #47546b; border-radius: 6px; margin: 4px 0;
+}
+.file-view p { margin: 4px 0; }
+.repo-panel { max-height: min(74vh, calc(100dvh - 144px)); overflow: auto; scrollbar-color: #516482 #151d2e; scrollbar-width: thin; }
+.repo-branch { color: #bac9e3; font-size: 0.75rem; overflow-wrap: anywhere; }
+#file-suggestions { list-style: none; padding: 4px; margin: 4px 0 0; }
+#file-suggestions li {
+  padding: 8px 6px; cursor: pointer; word-break: break-word; font-size: 0.78rem;
+  border-radius: 5px;
+}
+#file-suggestions li:hover, #file-suggestions li[aria-selected="true"] { background: #2b3954; }
+.district-label--nested { background: #192b46eb; font-size: 0.73rem; }

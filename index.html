@@ -58,6 +58,7 @@
   <aside class="panel repo-panel" id="repo-panel" aria-label="Repository">
     <a class="repo-panel__name" id="repo-name" target="_blank" rel="noopener"></a>
     <p class="repo-panel__desc" id="repo-desc"></p>
+    <a class="repo-branch" id="repo-branch" target="_blank" rel="noopener" aria-label="View default branch on GitHub"></a>
     <dl class="figures">
       <div><dt>Files</dt><dd id="stat-files"></dd></div>
       <div><dt>Districts</dt><dd id="stat-districts"></dd></div>
@@ -71,12 +72,30 @@
     <p class="repo-panel__warn" id="truncated-note" hidden>
       This repository is very large, so GitHub sent only part of its file list. Some files are missing from the city.
     </p>
+    <details class="file-view">
+      <summary>File view and folders</summary>
+      <label><input type="checkbox" id="source-only" /> Source only</label>
+      <fieldset id="file-excludes">
+        <legend>Hide from the city</legend>
+        <label><input type="checkbox" value="generated" /> Generated</label>
+        <label><input type="checkbox" value="lockfiles" /> Lockfiles</label>
+        <label><input type="checkbox" value="binaries" /> Binaries</label>
+        <label><input type="checkbox" value="media" /> Media</label>
+        <label><input type="checkbox" value="vendor" /> Vendor</label>
+      </fieldset>
+      <p id="file-view-note" role="status"></p>
+      <label for="folder-picker">Go to folder</label>
+      <select id="folder-picker"><option value="">Whole city</option></select>
+      <button type="button" class="btn btn--ghost" id="source-focus">Find largest source file</button>
+      <p id="file-mix"></p>
+    </details>
     <div class="find">
       <label class="sr-only" for="find-input">Find a file</label>
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8.5 15a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13ZM13.5 13.5 18 18"/></svg>
-      <input id="find-input" type="search" placeholder="Find a file" spellcheck="false" autocomplete="off" />
+      <input id="find-input" type="search" role="combobox" aria-autocomplete="list" aria-controls="file-suggestions" aria-expanded="false" placeholder="Find a file" spellcheck="false" autocomplete="off" />
       <span class="find__count" id="find-count" aria-live="polite"></span>
     </div>
+    <ul id="file-suggestions" role="listbox" aria-label="Matching files" hidden></ul>
   </aside>
 
   <aside class="panel legend" id="legend" aria-label="Building colours">
@@ -92,6 +111,7 @@
     <h2 class="file-card__name" id="file-name"></h2>
     <p class="file-card__path" id="file-path"></p>
     <p class="file-card__size" id="file-size"></p>
+    <p class="file-card__size" id="file-district"></p>
     <div class="file-card__actions">
       <button type="button" class="btn btn--ghost" id="file-zoom">Fly to building</button>
       <a class="btn" id="file-open" target="_blank" rel="noopener">Open on GitHub</a>
@@ -99,6 +119,9 @@
   </section>
 
   <nav class="view-tools" id="view-tools" aria-label="View controls">
+    <button type="button" class="icon-btn" id="btn-explore" data-tip="Camera modes" aria-label="Camera modes" aria-expanded="false" aria-controls="explore-tools">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M16 4l-4.1 12-2.6-5.3L4 8.1z"/></svg>
+    </button>
     <button type="button" class="icon-btn" id="btn-reset" data-tip="Show whole city" aria-label="Show whole city">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3 7V3h4M17 7V3h-4M3 13v4h4M17 13v4h-4"/></svg>
     </button>
@@ -136,6 +159,34 @@
       <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M0 1.146C0 .513.526 0 1.175 0h13.65C15.474 0 16 .513 16 1.146v13.708c0 .633-.526 1.146-1.175 1.146H1.175C.526 16 0 15.487 0 14.854zm4.943 12.248V6.169H2.542v7.225zm-1.2-8.212c.837 0 1.358-.554 1.358-1.248-.015-.709-.52-1.248-1.342-1.248S2.4 3.226 2.4 3.934c0 .694.521 1.248 1.327 1.248zm4.908 8.212V9.359c0-.216.016-.432.08-.586.173-.431.568-.878 1.232-.878.869 0 1.216.662 1.216 1.634v3.865h2.401V9.25c0-2.22-1.184-3.252-2.764-3.252-1.274 0-1.845.7-2.165 1.193v.025h-.016l.016-.025V6.169h-2.4c.03.678 0 7.225 0 7.225z"/></svg>
     </a>
   </nav>
+
+  <section class="panel city-options" id="explore-tools" aria-label="Explore the city" hidden>
+    <label for="explore-mode">Camera</label>
+    <select id="explore-mode">
+      <option value="orbit">Orbit</option>
+      <option value="walk">Street walk</option>
+      <option value="fly">Free flight</option>
+      <option value="tour">City tour</option>
+    </select>
+    <div id="move-tools" hidden>
+      <label for="move-speed">Speed</label>
+      <select id="move-speed">
+        <option value="0.5">Slow</option><option value="1" selected>Normal</option><option value="2">Fast</option>
+      </select>
+      <p>Drag the scene to look. Use WASD, arrow keys or the buttons below.</p>
+      <div class="move-pad" aria-label="Movement controls">
+        <button type="button" data-move="forward" aria-label="Move forward">↑</button>
+        <button type="button" data-move="left" aria-label="Move left">←</button>
+        <button type="button" data-move="back" aria-label="Move back">↓</button>
+        <button type="button" data-move="right" aria-label="Move right">→</button>
+        <button type="button" data-move="up" aria-label="Ascend">Rise</button>
+        <button type="button" data-move="down" aria-label="Descend">Lower</button>
+      </div>
+      <p id="fly-instructions" hidden>Use Q and E to descend and ascend.</p>
+    </div>
+    <button type="button" class="btn" id="exit-exploration" hidden>Return to orbit</button>
+    <p id="camera-status" role="status"></p>
+  </section>
 
   <p class="hint" id="hint"></p>
 

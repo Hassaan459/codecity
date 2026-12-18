@@ -4,6 +4,7 @@
 // legend filtering, the file card, shareable ?repo= URLs and error states.
 // All 3D work is delegated to the scene API from scene.js.
 
+import { filterTree } from './file-view.js';
 import { fetchRepoData } from './github.js';
 import { computeLayout } from './layout.js';
 import { createCityScene } from './scene.js';
@@ -175,7 +176,11 @@ function setGraphicsOpen(open) {
   els.graphicsList.querySelector('input:checked')?.focus({ preventScroll: true });
 }
 
-els.btnGraphics.addEventListener('click', () => setGraphicsOpen(els.graphicsPanel.hidden));
+els.btnGraphics.addEventListener('click', () => {
+  if (city?.explorationMode() !== 'orbit') city?.setExploration('orbit');
+  setCameraOpen(false);
+  setGraphicsOpen(els.graphicsPanel.hidden);
+});
 
 els.graphicsList.addEventListener('change', (event) => {
   const value = event.target.value;
@@ -240,6 +245,7 @@ function showLanding() {
   cancelRequest();
   setMode('landing');
   state.current = null;
+  setCameraOpen(false);
   setGraphicsOpen(false);
   closeCard();
   hideTooltip();
@@ -249,8 +255,16 @@ function showLanding() {
   showDemoCity();
 }
 
-function enterExplore(data, layout) {
-  state.current = { data, layout };
+function enterExplore(data, layout, { preserveFileView = false, total = layout.buildings.length } = {}) {
+  const file = preserveFileView && state.selected != null && state.current.layout.buildings[state.selected]?.path;
+  if (!preserveFileView) {
+    $('source-only').checked = false;
+    for (const input of $('file-excludes').querySelectorAll('input')) input.checked = false;
+  }
+  state.current = { data, layout, total };
+  state.folder = '';
+  state.sourceIndex = -1;
+  clearTimeout(findTimer);
   state.pinnedLangs.clear();
   state.query = '';
   state.matches = [];
@@ -275,6 +289,15 @@ function enterExplore(data, layout) {
 
   renderRepoPanel(data, layout);
   renderLegend(layout);
+  renderFileView();
+  renderSuggestions();
+  if (file) {
+    const index = layout.buildings.findIndex(b => b.path === file);
+    if (index !== -1) {
+      city.select(index);
+      openCard(index);
+    }
+  }
   showHint();
 }
 
@@ -388,6 +411,9 @@ function renderRepoPanel(data, layout) {
   els.repoName.textContent = data.fullName;
   els.repoName.href = data.htmlUrl;
   els.repoDesc.textContent = data.description;
+  const branch = $('repo-branch');
+  branch.textContent = data.branch;
+  branch.href = `${data.htmlUrl}/tree/${encodeURIComponent(data.branch)}`;
   els.statFiles.textContent = formatNumber(layout.buildings.length);
   els.statDistricts.textContent = formatNumber(layout.districts.length);
   els.statSize.textContent = formatBytes(layout.buildings.reduce((sum, b) => sum + b.size, 0));
@@ -412,7 +438,7 @@ function compactNumber(n) {
 function renderLegend(layout) {
   const counts = new Map();
   for (const b of layout.buildings) counts.set(b.lang, (counts.get(b.lang) || 0) + 1);
-  const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const entries = [...counts.entries()].sort((a, b) => b[1] - a[1]);
 
   els.legendList.replaceChildren(
     ...entries.map(([lang, count]) => {
@@ -459,7 +485,7 @@ els.legendList.addEventListener('click', (event) => {
 // Hovering a legend row previews that file type without committing to it.
 els.legendList.addEventListener('pointerover', (event) => {
   const button = event.target.closest('.legend__item');
-  if (!button || !state.current || state.pinnedLangs.size || state.query) return;
+  if (!button || !state.current || state.pinnedLangs.size || state.query || state.folder) return;
   const set = new Set();
   state.current.layout.buildings.forEach((b, i) => b.lang === button.dataset.lang && set.add(i));
   city.setHighlight(set);
@@ -472,16 +498,19 @@ function applyFilters() {
   const q = state.query;
   const langs = state.pinnedLangs;
 
-  if (!q && !langs.size) {
+  if (!q && !langs.size && !state.folder) {
     state.matches = [];
     city.setHighlight(null);
     els.findCount.textContent = '';
+    state.matchCursor = -1;
+    renderSuggestions();
     return;
   }
 
   const set = new Set();
   const matches = [];
   buildings.forEach((b, i) => {
+    if (state.folder && !b.path.startsWith(state.folder + '/')) return;
     if (langs.size && !langs.has(b.lang)) return;
     if (q && !b.path.toLowerCase().includes(q)) return;
     set.add(i);
@@ -491,8 +520,11 @@ function applyFilters() {
   // Best matches first: exact file-name hits, then shorter paths.
   if (q) {
     matches.sort((a, b) => {
-      const an = buildings[a].name.toLowerCase().includes(q) ? 0 : 1;
-      const bn = buildings[b].name.toLowerCase().includes(q) ? 0 : 1;
+      const rank = index => {
+        const name = buildings[index].name.toLowerCase();
+        return name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3;
+      };
+      const an = rank(a), bn = rank(b);
       return an - bn || buildings[a].path.length - buildings[b].path.length;
     });
   }
@@ -501,37 +533,127 @@ function applyFilters() {
   state.matchCursor = -1;
   city.setHighlight(set);
   els.findCount.textContent = q ? (matches.length ? formatNumber(matches.length) : 'None') : '';
+  renderSuggestions();
+}
+
+const suggestions = $('file-suggestions');
+function renderSuggestions() {
+  const shown = state.query && document.activeElement === els.findInput ? state.matches.slice(0, 6) : [];
+  suggestions.replaceChildren(...shown.map((index, row) => {
+    const option = document.createElement('li');
+    option.id = 'file-option-' + row;
+    option.dataset.index = String(index);
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', String(row === state.matchCursor));
+    option.textContent = state.current.layout.buildings[index].path;
+    return option;
+  }));
+  suggestions.hidden = !shown.length;
+  els.findInput.setAttribute('aria-expanded', String(!suggestions.hidden));
+  if (shown.length && state.matchCursor >= 0) {
+    els.findInput.setAttribute('aria-activedescendant', 'file-option-' + state.matchCursor);
+  } else els.findInput.removeAttribute('aria-activedescendant');
+}
+
+function focusFile(index) {
+  if (index == null || index < 0) return;
+  city.select(index);
+  openCard(index);
+  city.focusBuilding(index);
 }
 
 let findTimer = 0;
+function syncQuery() {
+  clearTimeout(findTimer);
+  const query = els.findInput.value.trim().toLowerCase();
+  if (state.query === query) return;
+  state.query = query;
+  applyFilters();
+}
+
 els.findInput.addEventListener('input', () => {
   clearTimeout(findTimer);
-  findTimer = setTimeout(() => {
-    state.query = els.findInput.value.trim().toLowerCase();
-    applyFilters();
-  }, 120);
+  findTimer = setTimeout(syncQuery, 100);
+});
+els.findInput.addEventListener('focus', renderSuggestions);
+els.findInput.addEventListener('blur', renderSuggestions);
+suggestions.addEventListener('pointerdown', event => event.preventDefault());
+suggestions.addEventListener('click', event => {
+  const option = event.target.closest('[data-index]');
+  if (!option) return;
+  focusFile(Number(option.dataset.index));
+  els.findInput.blur();
+});
+els.findInput.addEventListener('keydown', event => {
+  if (!['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    els.findInput.value = '';
+    syncQuery();
+    els.findInput.blur();
+    return;
+  }
+  syncQuery();
+  if (!state.query || !state.matches.length) return;
+  const length = Math.min(6, state.matches.length);
+  if (event.key === 'Enter') {
+    focusFile(state.matches[Math.max(0, state.matchCursor)]);
+    els.findInput.blur();
+    return;
+  }
+  state.matchCursor = state.matchCursor < 0 ? (event.key === 'ArrowUp' ? length - 1 : 0)
+    : (state.matchCursor + (event.key === 'ArrowUp' ? -1 : 1) + length) % length;
+  renderSuggestions();
 });
 
-els.findInput.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    clearTimeout(findTimer);
-    state.query = els.findInput.value.trim().toLowerCase();
-    if (!state.matches.length) applyFilters();
-    if (!state.matches.length) return;
-    // Enter steps through the matches, flying to each one.
-    state.matchCursor = (state.matchCursor + 1) % state.matches.length;
-    const i = state.matches[state.matchCursor];
-    city.select(i);
-    openCard(i);
-    city.focusBuilding(i);
-    els.findCount.textContent = `${state.matchCursor + 1} of ${formatNumber(state.matches.length)}`;
-  } else if (event.key === 'Escape') {
-    els.findInput.value = '';
-    state.query = '';
-    applyFilters();
-    els.findInput.blur();
+const folderPicker = $('folder-picker');
+function renderFileView() {
+  const { layout, total, data } = state.current;
+  const count = layout.buildings.length;
+  $('file-view-note').textContent = count === total ? '' : `${formatNumber(count)} of ${formatNumber(total)} ${data.truncated ? 'available ' : ''}files shown`;
+  const folders = new Set();
+  const counts = new Map();
+  const sources = new Set(filterTree(data.tree, { sourceOnly: true, excludes: new Set() }).map(entry => entry.path));
+  layout.buildings.forEach((b, i) => {
+    counts.set(b.lang, (counts.get(b.lang) || 0) + 1);
+    let end = b.path.lastIndexOf('/');
+    while (end > 0) {
+      folders.add(b.path.slice(0, end));
+      end = b.path.lastIndexOf('/', end - 1);
+    }
+    if (sources.has(b.path) && (state.sourceIndex < 0 || b.size > layout.buildings[state.sourceIndex].size)) state.sourceIndex = i;
+  });
+  folderPicker.replaceChildren(new Option('Whole city', ''), ...[...folders].sort().map(path => new Option(path, path)));
+  $('source-focus').disabled = state.sourceIndex < 0;
+  $('file-mix').textContent = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([lang, n]) => `${LANGUAGES[lang].label} ${Math.round(100 * n / count)}%`).join(' · ');
+}
+
+function updateFileView(event) {
+  if (!state.current) return;
+  const { data, total } = state.current;
+  const sourceOnly = $('source-only').checked;
+  const excludes = new Set([...$('file-excludes').querySelectorAll(':checked')].map(input => input.value));
+  const tree = filterTree(data.tree, { sourceOnly, excludes });
+  if (!tree.length) {
+    event.target.checked = !event.target.checked;
+    $('file-view-note').textContent = 'That filter would hide every file. The current city is still visible.';
+    return;
   }
+  const layout = computeLayout(tree, { seed: data.fullName });
+  enterExplore(data, layout, { preserveFileView: true, total });
+}
+
+$('source-only').addEventListener('change', updateFileView);
+$('file-excludes').addEventListener('change', updateFileView);
+$('source-focus').addEventListener('click', () => focusFile(state.sourceIndex));
+folderPicker.addEventListener('change', () => {
+  state.folder = folderPicker.value;
+  applyFilters();
+  if (state.folder) city.focusFiles(state.current.layout.buildings
+    .flatMap((b, i) => b.path.startsWith(state.folder + '/') ? [i] : []), state.folder);
+  else city.frameCity(true);
 });
 
 // --- Hover tooltip --------------------------------------------------------------------
@@ -578,6 +700,7 @@ function openCard(index) {
   els.cardLang.textContent = info.label;
   els.cardName.textContent = b.name;
   els.cardPath.textContent = b.path;
+  $('file-district').textContent = `District · ${layout.districts[b.district]?.name || 'Repository root'}`;
   els.cardSize.textContent = b.size >= 1024 ? `${formatBytes(b.size)} (${formatNumber(b.size)} bytes)` : `${formatNumber(b.size)} bytes`;
   const encodedPath = b.path.split('/').map(encodeURIComponent).join('/');
   els.cardOpen.href = `${data.htmlUrl}/blob/${encodeURIComponent(data.branch)}/${encodedPath}`;
@@ -614,9 +737,15 @@ function setPressed(button, value) {
   button.setAttribute('aria-pressed', String(value));
 }
 
-els.btnReset.addEventListener('click', () => city.frameCity(true));
+els.btnReset.addEventListener('click', () => {
+  state.folder = '';
+  folderPicker.value = '';
+  applyFilters();
+  city.frameCity(true);
+});
 
 els.btnRotate.addEventListener('click', () => {
+  if (city.explorationMode() !== 'orbit') city.setExploration('orbit');
   const next = !city.isAutoRotating();
   city.setAutoRotate(next);
   setPressed(els.btnRotate, next);
@@ -636,6 +765,78 @@ els.btnShot.addEventListener('click', () => {
   link.href = url;
   link.click();
 });
+
+const cameraPanel = $('explore-tools');
+const cameraToggle = $('btn-explore');
+const cameraMode = $('explore-mode');
+const moveTools = $('move-tools');
+const exitExploration = $('exit-exploration');
+const cameraStatus = $('camera-status');
+
+function setCameraOpen(open) {
+  cameraPanel.hidden = !open;
+  cameraToggle.setAttribute('aria-expanded', String(open));
+}
+
+cameraToggle.addEventListener('click', () => {
+  setGraphicsOpen(false);
+  setCameraOpen(cameraPanel.hidden);
+  if (!cameraPanel.hidden) cameraMode.focus();
+  else if (city.explorationMode() !== 'orbit') city.setExploration('orbit');
+});
+city?.onExplorationChange(mode => {
+  cameraMode.value = mode;
+  moveTools.hidden = !['walk', 'fly'].includes(mode);
+  exitExploration.hidden = mode === 'orbit';
+  $('fly-instructions').hidden = mode !== 'fly';
+  for (const direction of ['up', 'down']) {
+    moveTools.querySelector(`[data-move="${direction}"]`).hidden = mode !== 'fly';
+  }
+  cameraStatus.textContent = mode === 'tour' ? 'City tour in progress. Escape returns to orbit.' : '';
+  if (mode !== 'orbit') {
+    city.setAutoRotate(false);
+    setPressed(els.btnRotate, false);
+    els.hint.classList.add('is-gone');
+    closeCard();
+    document.querySelector('.file-view').open = false;
+  }
+});
+cameraMode.addEventListener('change', () => {
+  if (!city?.setExploration(cameraMode.value)) {
+    const requested = cameraMode.value;
+    cameraMode.value = city?.explorationMode() || 'orbit';
+    cameraStatus.textContent = requested === 'tour'
+      ? 'The tour needs motion. Reduced motion is enabled on this device.'
+      : 'A clear street entrance could not be found for this city.';
+  } else if (!exitExploration.hidden) {
+    exitExploration.focus();
+  }
+});
+exitExploration.addEventListener('click', () => {
+  city.setExploration('orbit');
+  cameraMode.focus();
+});
+$('move-speed').addEventListener('change', event => {
+  city?.setMoveSpeed(Number(event.target.value));
+  exitExploration.focus();
+});
+for (const button of moveTools.querySelectorAll('[data-move]')) {
+  const direction = button.dataset.move;
+  button.addEventListener('pointerdown', event => {
+    button.setPointerCapture(event.pointerId);
+    city?.moveDirection(direction, true);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) {
+    button.addEventListener(type, () => city?.moveDirection(direction, false));
+  }
+  for (const [type, pressed] of [['keydown', true], ['keyup', false]]) {
+    button.addEventListener(type, event => {
+      if (![' ', 'Enter'].includes(event.key)) return;
+      event.preventDefault();
+      city?.moveDirection(direction, pressed);
+    });
+  }
+}
 
 // --- Hint -----------------------------------------------------------------------------------
 
@@ -692,7 +893,17 @@ window.addEventListener('popstate', () => {
 document.addEventListener('keydown', (event) => {
   // Text boxes only: a focused radio button (graphics panel) isn't typing.
   const typing = event.target instanceof HTMLInputElement && !['radio', 'checkbox'].includes(event.target.type);
+  if (event.key === 'Escape' && city && city.explorationMode() !== 'orbit') {
+    city.setExploration('orbit');
+    cameraMode.focus();
+    return;
+  }
   if (event.key === 'Escape' && !typing) {
+    if (!cameraPanel.hidden) {
+      setCameraOpen(false);
+      cameraToggle.focus();
+      return;
+    }
     if (!els.graphicsPanel.hidden) {
       setGraphicsOpen(false);
       els.btnGraphics.focus();

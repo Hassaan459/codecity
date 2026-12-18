@@ -74,11 +74,11 @@ export const LANGUAGES = {
   php: { label: 'PHP', color: '#8b92de' },
   swift: { label: 'Swift', color: '#f29055' },
   styles: { label: 'Stylesheets', color: '#de74bd' },
-  markup: { label: 'HTML & templates', color: '#e3a35f' },
+  markup: { label: 'HTML & templates', color: '#e5a36b' },
   docs: { label: 'Docs & text', color: '#b6c0d4' },
-  config: { label: 'Config & data', color: '#7d8aa6' },
+  config: { label: 'Config & data', color: '#778fba' },
   shell: { label: 'Shell scripts', color: '#9bd17a' },
-  media: { label: 'Images & media', color: '#5fc79a' },
+  media: { label: 'Images & media', color: '#53bb68' },
   other: { label: 'Other files', color: '#646f86' },
 };
 
