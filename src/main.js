@@ -110,7 +110,29 @@ function savedGraphics() {
 }
 
 // ?debug exposes the scene for testing from the console.
-if (city && new URLSearchParams(location.search).has('debug')) window.codecity = city;
+let layoutMs = 0;
+if (city && new URLSearchParams(location.search).has('debug')) {
+  window.codecity = city;
+  const metrics = document.createElement('output');
+  metrics.style.cssText = 'position:fixed;bottom:4px;left:4px;z-index:100;background:#070c16ed;color:white;padding:3px;font:11px monospace;pointer-events:none';
+  document.body.append(metrics);
+  let prevTime = performance.now();
+  let prevFrames = city.stats().frames;
+  setInterval(() => {
+    const now = performance.now();
+    const s = city.stats();
+    const fps = (s.frames - prevFrames) * 1000 / (now - prevTime);
+    metrics.textContent = [
+      innerWidth + '×' + innerHeight, s.preset, s.pixelRatio.toFixed(2) + 'x',
+      'load ' + Math.round(performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0) + 'ms',
+      'layout ' + Math.round(layoutMs) + 'ms', 'scene ' + Math.round(s.generationMs) + 'ms',
+      fps.toFixed(1) + ' fps', s.calls + ' calls', s.triangles + ' tris',
+      s.geometries + ' geometries', s.textures + ' textures',
+    ].join(' · ');
+    prevTime = now;
+    prevFrames = s.frames;
+  }, 3000);
+}
 
 let graphics = savedGraphics();
 // Before the first city is built, so it starts with the right densities.
@@ -298,7 +320,9 @@ async function generate(raw, { push = true } = {}) {
     await nextPaint();
     if (id !== state.requestId) return;
 
+    const layoutStart = performance.now();
     const layout = computeLayout(data.tree, { seed: data.fullName });
+    layoutMs = performance.now() - layoutStart;
     if (!layout.buildings.length) {
       throw new Error(`${data.fullName} has no files CodeCity can draw.`);
     }

@@ -141,6 +141,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // No antialiasing on the canvas itself: the composer's target already
   // renders with 4x MSAA, so a second multisampled buffer only costs time.
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  // Count all passes in a frame, including bloom and shadows. Three's
+  // default reset on every pass reports just the final fullscreen quad.
+  renderer.info.autoReset = false;
+  let generationMs = 0;
   const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
   let pixelRatio = maxPixelRatio;
   renderer.setPixelRatio(pixelRatio);
@@ -660,6 +664,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * @param {{interactive?: boolean, animate?: boolean, seed?: string}} options
    */
   function setCity(layout, { interactive: isInteractive = true, animate = true, seed = 'city' } = {}) {
+    const started = performance.now();
     lastCity = { layout, interactive: isInteractive, seed };
     clearCity();
     currentLods = [];
@@ -750,6 +755,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     growStart = animate && !reducedMotion ? clock.getElapsedTime() + 0.15 : -100;
     labelRenderer.domElement.classList.remove('is-ready');
+    generationMs = performance.now() - started;
   }
 
   /**
@@ -3227,6 +3233,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     if (renderer.shadowMap.needsUpdate) adaptQuality(1, now);
     else adaptQuality(rawDelta, now);
 
+    renderer.info.reset();
     composer.render(delta);
     labelRenderer.render(scene, camera);
   });
@@ -3248,6 +3255,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // Draw calls, triangles and level-of-detail item counts, for tuning.
     stats() {
       return {
+        generationMs,
+        frames: frameCount,
+        ...renderer.info.memory,
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,
         preset: qualityName,
