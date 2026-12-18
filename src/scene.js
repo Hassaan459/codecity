@@ -353,7 +353,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   // --- Ground -------------------------------------------------------------------
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
-    texturize(new THREE.MeshStandardMaterial({ color: '#a3b59c', roughness: 0.95, metalness: 0 }), groundTextures.grass, { scale: 26, bump: 0.6, key: 'grass' })
+    texturize(new THREE.MeshStandardMaterial({ color: '#a3b59c', roughness: 0.95, metalness: 0 }), groundTextures.grass, { scale: 5, bump: 0.6, key: 'grass' })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
@@ -366,7 +366,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   buildingMaterial.envMap = nightEnv;
   buildingMaterial.envMapIntensity = 0.7;
   const blockMaterial = new THREE.MeshStandardMaterial({ color: BLOCK_COLOR, roughness: 0.9 });
-  const parkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#9db098', roughness: 1 }), groundTextures.grass, { scale: 20, bump: 0.6, key: 'park' });
+  const parkMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#9db098', roughness: 1 }), groundTextures.grass, { scale: 5, bump: 0.6, key: 'park' });
   const trunkMaterial = new THREE.MeshStandardMaterial({ color: '#3a2c22', roughness: 1 });
   const crownMaterial = new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true });
   const markingMaterial = new THREE.MeshBasicMaterial({
@@ -381,8 +381,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const glowTexture = createGlowTexture();
   const propMaterial = new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.3 });
   const kerbMaterial = new THREE.MeshStandardMaterial({ color: '#8b8f98', roughness: 0.85 });
-  const plazaMaterial = new THREE.MeshStandardMaterial({ color: '#363d4d', roughness: 0.8 });
-  const parkingMaterial = new THREE.MeshStandardMaterial({ color: '#181d28', roughness: 0.95 });
   const stoneMaterial = new THREE.MeshStandardMaterial({ color: '#4a5163', roughness: 0.8 });
   const wallMaterial = new THREE.MeshStandardMaterial({ color: '#4a5163', roughness: 0.8, side: THREE.DoubleSide });
   const fountainMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#7fd8ff').multiplyScalar(1.5) });
@@ -539,12 +537,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const centreLineMaterial = new THREE.MeshBasicMaterial({ color: '#c99a32', polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   const signalLampMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide });
   const clothMaterial = new THREE.MeshStandardMaterial({ roughness: 0.85 });
-  const lawnMaterial = texturize(new THREE.MeshStandardMaterial({ roughness: 1 }), groundTextures.grass, { scale: 14, bump: 0.6, key: 'lawn' });
+  const lawnMaterial = texturize(new THREE.MeshStandardMaterial({ roughness: 1 }), groundTextures.grass, { scale: 5, bump: 0.6, key: 'lawn' });
   const brickMaterial = new THREE.MeshStandardMaterial({ color: '#6d4a40', roughness: 0.9 });
   const porchMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffd79a').multiplyScalar(1.5) });
   const trimMaterial = new THREE.MeshStandardMaterial({ color: '#d8d4c8', roughness: 0.7 });
   const garageDoorMaterial = new THREE.MeshStandardMaterial({ color: '#b9b3a5', roughness: 0.6 });
-  const concreteMaterial = new THREE.MeshStandardMaterial({ color: '#7d7f84', roughness: 0.95 });
   const poolWaterMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color('#38d4ff').multiplyScalar(1.4) });
   const boatMaterial = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.2 });
   const vehicles = createVehicleModels();
@@ -1138,8 +1135,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const slab = (p) => ({ x: p.x + inset, z: p.y + inset, w: p.width - inset * 2, d: p.depth - inset * 2, y0: 0, y1: PARK_HEIGHT });
     const byKind = (kind) => lots.filter((p) => p.kind === kind);
     addSlabs(byKind('park').map(slab), parkMaterial);
-    addSlabs(byKind('plaza').map(slab), plazaMaterial);
-    addSlabs(byKind('parking').map(slab), parkingMaterial);
+    addSlabs(byKind('plaza').map(slab), sidewalkMaterial);
+    addSlabs(byKind('parking').map(slab), asphaltMaterial);
 
     // Parks: a footpath or two with benches and low lamps, and a loose
     // scatter of trees that keeps off the paths.
@@ -1624,10 +1621,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addInstanced(unitBox(), trimMaterial, P.frame);
     addInstanced(unitBox(), houseWindowMaterial, P.win, { colors: P.winC });
     addInstanced(unitBox(), garageDoorMaterial, P.garageDoor);
-    addInstanced(unitBox(), concreteMaterial, P.drive, { receiveShadow: true });
+    addInstanced(unitBox(), sidewalkMaterial, P.drive, { receiveShadow: true });
     addInstanced(unitBox(), houseMaterial, P.fence, { colors: P.fenceC, castShadow: true });
     addInstanced(unitBox(), poolWaterMaterial, P.pool);
-    addInstanced(unitBox(), concreteMaterial, P.deck, { receiveShadow: true });
+    addInstanced(unitBox(), sidewalkMaterial, P.deck, { receiveShadow: true });
   }
 
   /** Boats cruising the river with their lights on, well clear of the bridge. */
@@ -1846,6 +1843,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     // Surfaces: one merged mesh for strips, junction patches and pavements.
     const surface = [];
+    const roadUV = [];
     const walks = [];
     const quad = (list, ax, az, bx, bz, half, y) => {
       const nx = -(bz - az);
@@ -1867,6 +1865,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const mx = (e.x1 + e.x2) / 2;
       const mz = (e.z1 + e.z2) / 2;
       quad(surface, e.x1, e.z1, e.x2, e.z2, e.width / 2, 0.1);
+      // Across (-1..1) and along (0..1), in quad vertex order.
+      roadUV.push(-1, 0, 1, 1, -1, 1, -1, 0, 1, 0, 1, 1);
       // Suburban pavements; city blocks bring their own.
       if ((e.kind === 'local' || e.kind === 'collector') && !inCore(mx, mz)) {
         const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
@@ -1888,6 +1888,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       if (!list.length) return;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
+      if (list === surface) {
+        // Junction discs follow all strips. Zero UVs leave them unworn.
+        const uv = new Float32Array(list.length / 3 * 2);
+        uv.set(roadUV);
+        g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      }
       g.computeVertexNormals();
       const m = new THREE.Mesh(g, material);
       m.receiveShadow = true;
@@ -3059,6 +3065,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   const perf = { time: 0, frames: 0, fast: 0 };
   function applyQuality() {
     const { ratio, samples } = ladder[level];
+    groundTextures.detail.value = Math.min(level, quality.ground);
     setRenderScale(ratio, samples);
   }
   function setRenderScale(ratio, wantSamples) {
@@ -3125,6 +3132,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       level = ladder.length - 1;
       applyQuality();
     } else {
+      groundTextures.detail.value = next.ground;
       setRenderScale(Math.min(next.ratio, window.devicePixelRatio || 1), next.msaa);
     }
 
@@ -3249,6 +3257,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         shadows: renderer.shadowMap.enabled ? moon.shadow.mapSize.x : 0,
         bloom: bloom.enabled,
         wet: wetness.value,
+        ground: groundTextures.detail.value,
         glints: city ? city.glints.map((g) => g.visible) : [],
         lodItems: currentLods.map((l) => l.sets.reduce((n, set) => n + (set ? set.n : 0), 0)),
       };

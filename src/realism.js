@@ -35,25 +35,28 @@ const NOISE_GLSL = /* glsl */ `
   }
 `;
 
-/** Loads one texture set (colour, normal, roughness), tiled. */
-function loadSet(loader, name, anisotropy) {
-  const load = (suffix, srgb) => {
-    const t = loader.load(`assets/textures/${name}_${suffix}.jpg`);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = anisotropy;
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  };
-  return { map: load('color', true), normal: load('normal', false), rough: load('rough', false) };
-}
-
+// One shared, seamless RGB noise field. The surface maps pack normal XY
+// and roughness into RGB, so each layer needs only one extra lookup.
 export function loadGroundTextures(renderer) {
   const loader = new THREE.TextureLoader();
-  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  function load(name, color = true) {
+    const t = loader.load(`assets/textures/${name}.webp`);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (color) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = color ? anisotropy : 1;
+    return t;
+  }
+  const noise = load('variation', false);
+  const detail = { value: 2 };
+  const set = (name) => ({
+    name, noise, detail, map: load(name), surface: load(name + '_surface', false),
+  });
   return {
-    asphalt: loadSet(loader, 'asphalt', anisotropy),
-    grass: loadSet(loader, 'grass', anisotropy),
-    pavement: loadSet(loader, 'pavement', anisotropy),
+    detail,
+    grass: { ...set('grass'), dry: load('dry'), dirt: load('dirt') },
+    asphalt: { ...set('asphalt'), cracks: load('cracks') },
+    pavement: set('pavement'),
   };
 }
 
@@ -75,15 +78,19 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       uGroundMap: { value: set.map },
-      uGroundNormal: { value: set.normal },
-      uGroundRough: { value: set.rough },
+      uSurface: { value: set.surface },
+      uVariation: { value: set.noise },
+      uDetail: set.detail,
+      uDry: { value: set.dry },
+      uDirt: { value: set.dirt },
+      uCracks: { value: set.cracks },
       uGroundScale: { value: scale },
       uGroundWet: { value: wet },
       uWetScale: wetness,
       uGroundBump: { value: bump },
     });
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGroundWorld;\nvarying float vGroundUp;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGroundWorld;\nvarying float vGroundUp; varying vec2 vRoad;')
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
@@ -93,6 +100,7 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
           groundWorld = instanceMatrix * groundWorld;
           groundN = mat3(instanceMatrix) * groundN;
         #endif
+        vRoad = uv;
         vGroundWorld = (modelMatrix * groundWorld).xyz;
         vGroundUp = normalize(mat3(modelMatrix) * groundN).y;`
       );
@@ -102,9 +110,15 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
         `#include <common>
         varying vec3 vGroundWorld;
         varying float vGroundUp;
+        varying vec2 vRoad;
         uniform sampler2D uGroundMap;
-        uniform sampler2D uGroundNormal;
-        uniform sampler2D uGroundRough;
+        #define GROUND_${set.name.toUpperCase()}
+        uniform sampler2D uSurface;
+        uniform sampler2D uVariation;
+        uniform float uDetail;
+        uniform sampler2D uDry;
+        uniform sampler2D uDirt;
+        uniform sampler2D uCracks;
         uniform float uGroundScale;
         uniform float uGroundWet;
         uniform float uWetScale;
@@ -113,15 +127,88 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
       )
       .replace(
         '#include <map_fragment>',
-        `vec2 groundUv = vGroundWorld.xz / uGroundScale;
-        // Two scales blended so the tiling doesn't show as a repeating grid.
-        vec3 groundTex = mix(texture2D(uGroundMap, groundUv).rgb, texture2D(uGroundMap, groundUv * 0.23 + 0.31).rgb, 0.4);
-        float groundWet = rlPuddle(vGroundWorld.xz) * uGroundWet * uWetScale * step(0.5, vGroundUp);
+        `vec2 p = vGroundWorld.xz;
+        vec2 groundUv = p / uGroundScale;
+        float distToEye = distance(cameraPosition, vGroundWorld);
+        float closeUp = 1.0 - smoothstep(8.0, 45.0, distToEye);
+        // Continuous coordinates keep mip selection stable while the camera moves.
+        vec3 broad = texture2D(uVariation, p / 151.0).rgb;
+        // Break up the noise tile itself in aerial views.
+        if (uDetail > 0.5) {
+          vec3 region = texture2D(uVariation, mat2(0.6, -0.8, 0.8, 0.6) * p / 497.0).rgb;
+          broad = 0.5 + (broad - 0.5) * 0.71 + (region - 0.5) * 0.64;
+        }
+        vec3 spots = texture2D(uVariation, vec2(p.y, -p.x) / 19.7).rgb;
+        vec3 field = mix(broad, spots, 0.38);
+        vec3 groundTex = texture2D(uGroundMap, groundUv).rgb;
+        vec3 surface = vec3(0.5, 0.5, 0.65);
+        // Rotate the second projection and rotate its normals back. Pavement
+        // shifts by one slab so the staggered joints stay aligned.
+        #ifdef GROUND_PAVEMENT
+          mat2 turn = mat2(1.0);
+          vec2 altUv = groundUv + vec2(1.0 / 3.0, 0.0);
+        #else
+          mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+          vec2 altUv = turn * groundUv + 0.37;
+        #endif
+        float blendTile = smoothstep(0.34, 0.66, spots.b);
+        groundTex = mix(groundTex, texture2D(uGroundMap, altUv).rgb, blendTile);
+        if (uDetail > 0.5) {
+          surface = texture2D(uSurface, groundUv).rgb;
+          vec3 alt = texture2D(uSurface, altUv).rgb;
+          alt.xy = (alt.xy - 0.5) * turn + 0.5;
+          surface = mix(surface, alt, blendTile);
+        }
+        float stain = 0.0;
+        #ifdef GROUND_GRASS
+          float dry = smoothstep(0.46, 0.68, field.r);
+          float bare = smoothstep(0.61, 0.75, mix(field.g, spots.r, 0.3) + dry * 0.06);
+          vec3 straw = groundTex * vec3(1.35, 1.1, 0.85);
+          vec3 soil = groundTex * vec3(0.62, 0.53, 0.72);
+          if (uDetail > 0.5) {
+            straw = texture2D(uDry, altUv * 1.43).rgb * vec3(0.51, 0.52, 0.38);
+            soil = texture2D(uDirt, groundUv * 1.77).rgb;
+          }
+          groundTex = mix(groundTex * vec3(0.69, 1.32, 0.84), straw, dry);
+          groundTex = mix(groundTex, soil, bare);
+          stain = smoothstep(0.52, 0.76, field.b);
+          groundTex *= mix(1.0, 0.54, stain);
+        #elif defined(GROUND_ASPHALT)
+          // Signed cross-road coordinate and distance along each strip.
+          float edge = smoothstep(0.77, 0.98, abs(vRoad.x) + (spots.r - 0.5) * 0.19);
+          edge *= smoothstep(0.37, 0.62, spots.g) * smoothstep(0.0, 0.16, min(vRoad.y, 1.0 - vRoad.y));
+          float repair = smoothstep(0.60, 0.65, field.g);
+          stain = smoothstep(0.70, 0.82, spots.r) * smoothstep(0.38, 0.6, broad.b);
+          groundTex *= 0.47;
+          if (uDetail > 0.5) {
+            vec3 cracked = texture2D(uCracks, altUv * 0.71).rgb;
+            if (uDetail > 1.5) {
+              cracked = mix(cracked, texture2D(uCracks, groundUv.yx * 0.83).rgb, blendTile);
+            }
+            groundTex = mix(groundTex, cracked, smoothstep(0.43, 0.64, field.r) * (1.0 - repair));
+          }
+          groundTex *= mix(1.0, 0.62, repair) * mix(1.0, 0.34, stain);
+          groundTex *= mix(vec3(1.0), vec3(1.75, 1.57, 1.32), edge);
+        #else
+          stain = smoothstep(0.55, 0.73, field.g);
+          groundTex *= mix(vec3(1.0), vec3(0.58, 0.53, 0.46), stain);
+          groundTex *= 1.0 + 0.32 * smoothstep(0.56, 0.72, spots.r);
+        #endif
+        if (uDetail > 1.5) {
+          // A second, fine grain layer. Fade its contrast before minification.
+          float grain = texture2D(uSurface, altUv * 3.83).r - 0.5;
+          groundTex *= 1.0 + clamp(grain * 2.6, -0.48, 0.48) * closeUp;
+        }
+        groundTex *= mix(0.68, 1.32, smoothstep(0.22, 0.78, broad.r));
+        float groundWet = 0.0;
+        if (uGroundWet * uWetScale > 0.0)
+          groundWet = rlPuddle(p) * uGroundWet * uWetScale * step(0.5, vGroundUp);
         diffuseColor.rgb *= groundTex * mix(1.0, 0.45, groundWet);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        `float roughnessFactor = roughness * mix(0.75, 1.15, texture2D(uGroundRough, groundUv).g);
+        `float roughnessFactor = roughness * mix(0.75, 1.15, surface.b);
+        roughnessFactor *= 1.0 - 0.24 * stain;
         // Damp everywhere it's wet at all, mirror-smooth in the puddles.
         roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.55, uGroundWet * uWetScale * step(0.5, vGroundUp));
         roughnessFactor = mix(roughnessFactor, 0.05, groundWet);`
@@ -130,15 +217,15 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         {
-          vec3 tn = texture2D(uGroundNormal, groundUv).xyz * 2.0 - 1.0;
-          vec3 worldBump = normalize(vec3(tn.x, tn.z, tn.y));
+          vec2 slope = (surface.xy * 2.0 - 1.0) * closeUp;
+          vec3 worldBump = vec3(slope.x, sqrt(max(0.01, 1.0 - dot(slope, slope))), slope.y);
           vec3 viewBump = normalize((viewMatrix * vec4(worldBump, 0.0)).xyz);
           // Bumps on upward faces only; water fills the bumps in puddles.
           normal = normalize(mix(normal, viewBump, uGroundBump * step(0.5, vGroundUp) * (1.0 - groundWet)));
         }`
       );
   };
-  material.customProgramCacheKey = () => `codecity-${key}-v2`;
+  material.customProgramCacheKey = () => `codecity-${set.name}-${key}-v3`;
   material.needsUpdate = true;
   return material;
 }

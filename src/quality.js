@@ -8,10 +8,12 @@
  * shadows: shadow map size, 0 = no shadows
  * trees, people, parked: share of each that is drawn (1 = all)
  * lodNear: detailed models within this distance of the camera
+ * ground: 0 = colour and stains, 1 = surface and material maps, 2 = fine grain
  * wet: wet roads with puddles; streaks: street lights reflected in them
  */
 export const QUALITY_PRESETS = {
   auto: {
+    ground: 2,
     label: 'Auto',
     note: 'Adjusts itself to keep the city moving smoothly',
     auto: true,
@@ -27,6 +29,7 @@ export const QUALITY_PRESETS = {
     streaks: true,
   },
   low: {
+    ground: 0,
     label: 'Low',
     note: 'Fastest. No shadows or glow, fewer trees, people and cars',
     ratio: 0.75,
@@ -41,6 +44,7 @@ export const QUALITY_PRESETS = {
     streaks: false,
   },
   medium: {
+    ground: 1,
     label: 'Medium',
     note: 'Balanced, for most laptops and phones',
     ratio: 1,
@@ -55,6 +59,7 @@ export const QUALITY_PRESETS = {
     streaks: false,
   },
   high: {
+    ground: 2,
     label: 'High',
     note: 'Sharp, with every effect turned on',
     ratio: 1.5,
@@ -69,6 +74,7 @@ export const QUALITY_PRESETS = {
     streaks: true,
   },
   ultra: {
+    ground: 2,
     label: 'Ultra',
     note: 'Full screen sharpness and the finest shadows. Needs a fast graphics card',
     ratio: 2,

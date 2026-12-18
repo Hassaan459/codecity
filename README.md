@@ -60,4 +60,6 @@ Trees are built in code (`src/trees.js`) from CC0 photographs, in `assets/trees`
 
 Houses are modelled in code (`src/houses.js`) and dressed with CC0 photo textures from [Poly Haven](https://polyhaven.com), in `assets/houses`: [Red Brick 03](https://polyhaven.com/a/red_brick_03), [Weathered Plank Siding](https://polyhaven.com/a/weathered_plank_siding), [White Stucco 02](https://polyhaven.com/a/white_stucco_02) and [Roof Slates 02](https://polyhaven.com/a/roof_slates_02).
 
-Ground textures (asphalt, grass, concrete pavement) from [Poly Haven](https://polyhaven.com), CC0, in `assets/textures`.
+Ground textures in `assets/textures` come from [Poly Haven](https://polyhaven.com/license) (CC0). The 2K WebP base colours use [Grass Ground](https://polyhaven.com/a/grass_ground), [Asphalt 04](https://polyhaven.com/a/asphalt_04) and [Concrete Pavement](https://polyhaven.com/a/concrete_pavement). Each 1K surface map packs the matching OpenGL normal X and Y into red and green and roughness into blue. [Withered Grass](https://polyhaven.com/a/withered_grass), [Brown Mud 03](https://polyhaven.com/a/brown_mud_03) and [Asphalt 02](https://polyhaven.com/a/asphalt_02) supply the 1K dry grass, dirt and crack layers. A generated seamless noise map controls blending, stains and colour variation.
+
+Low keeps the two offset or rotated base samples and noise masks. Medium adds the secondary photos, surface maps and regional colour variation. High and Ultra add fine grain that fades with distance and a second crack direction. Auto drops these layers on its two lowest rungs.
