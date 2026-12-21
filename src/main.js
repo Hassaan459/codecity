@@ -70,12 +70,26 @@ const viewPanel = $('view-panel');
 const viewToggle = $('view-toggle');
 const restoreView = $('restore-view');
 const fullscreen = $('fullscreen');
-const exploreRegions = ['topbar', 'repo-panel', 'legend', 'view-tools'].map($);
+const exploreRegions = ['topbar', 'repo-panel', 'legend', 'view-tools', 'drive-launch'].map($);
 const compactLayout = matchMedia('(max-width: 880px)');
+const repoPanel = $('repo-panel');
+const repoToggle = $('repo-toggle');
+const legendDetails = $('legend-details');
+
+function setRepoOpen(open) {
+  repoPanel.hidden = !open;
+  repoToggle.setAttribute('aria-expanded', String(open));
+}
+
+function closeSidePanels() {
+  setRepoOpen(false);
+  if (compactLayout.matches) legendDetails.open = false;
+}
 
 function setCompactPanels() {
   $('repo-overview').open = !compactLayout.matches;
-  $('legend-details').open = !compactLayout.matches;
+  legendDetails.open = false;
+  setRepoOpen(!compactLayout.matches && !document.querySelector(':is(#file-card, #city-tools, #view-panel, #graphics-panel, #explore-tools, #video-tools):not([hidden])'));
 }
 setCompactPanels();
 compactLayout.addEventListener('change', setCompactPanels);
@@ -180,6 +194,8 @@ function showGraphicsStatus() {
 let graphicsTimer = 0;
 function setGraphicsOpen(open) {
   if (open) {
+    closeSidePanels();
+    setVideoOpen(false);
     setToolsOpen(false);
     setViewOpen(false);
   }
@@ -252,6 +268,7 @@ if (city) {
 // --- Mode switching -----------------------------------------------------------
 
 function setMode(mode) {
+  const changed = state.mode !== mode;
   state.mode = mode;
   document.body.classList.toggle('is-landing', mode === 'landing');
   document.body.classList.toggle('is-exploring', mode === 'explore');
@@ -260,6 +277,8 @@ function setMode(mode) {
   $('hero').inert = mode !== 'landing';
   setFocusView(false);
   setViewOpen(false);
+  setVideoOpen(false);
+  if (changed && mode === 'explore') setRepoOpen(!compactLayout.matches);
 }
 
 function showLanding() {
@@ -753,6 +772,12 @@ function handleSelect(index) {
 
 function openCard(index) {
   if (!state.current) return;
+  closeSidePanels();
+  setVideoOpen(false);
+  setToolsOpen(false);
+  setViewOpen(false);
+  setCameraOpen(false);
+  setGraphicsOpen(false);
   const { data, layout } = state.current;
   const b = layout.buildings[index];
   const info = LANGUAGES[b.lang] || LANGUAGES.other;
@@ -786,7 +811,7 @@ function closeCard({ deselect = true } = {}) {
 
 els.cardClose.addEventListener('click', () => {
   closeCard();
-  els.findInput.focus();
+  repoToggle.focus();
 });
 els.cardZoom.addEventListener('click', () => {
   if (state.selected != null) city.focusBuilding(state.selected);
@@ -841,6 +866,8 @@ const cameraStatus = $('camera-status');
 
 function setCameraOpen(open) {
   if (open) {
+    closeSidePanels();
+    setVideoOpen(false);
     setToolsOpen(false);
     setViewOpen(false);
   }
@@ -865,6 +892,12 @@ city?.onExplorationChange(mode => {
   exitExploration.hidden = mode !== 'tour';
   if (driving) {
     setCameraOpen(false);
+    setToolsOpen(false);
+    setGraphicsOpen(false);
+    setViewOpen(false);
+    setVideoOpen(false);
+    hideToast();
+    hideTooltip();
     driveHUD.focus({ preventScroll: true });
   } else if (wasDriving && state.mode === 'explore') {
     driveReturn.focus({ preventScroll: true });
@@ -962,10 +995,9 @@ function showSky() {
 }
 showSky();
 for (const button of skyButtons) {
-  button.addEventListener('click', event => {
+  button.addEventListener('click', () => {
     dayPreview = !dayPreview;
     showSky();
-    if (event.detail && driveHUD.contains(button)) driveHUD.focus({ preventScroll: true });
     try { localStorage.setItem('codecity.sky', dayPreview ? 'day' : 'night'); }
     catch { /* Keep the selected sky for this visit. */ }
   });
@@ -977,6 +1009,8 @@ function setViewOpen(open) {
   viewPanel.hidden = !open;
   viewToggle.setAttribute('aria-expanded', String(open));
   if (open) {
+    closeSidePanels();
+    setVideoOpen(false);
     setToolsOpen(false);
     setCameraOpen(false);
     setGraphicsOpen(false);
@@ -1000,6 +1034,7 @@ function setFocusView(enabled) {
     setToolsOpen(false);
     setCameraOpen(false);
     setGraphicsOpen(false);
+    setVideoOpen(false);
     if (city.explorationMode() !== 'orbit') city.setExploration('orbit');
     closeCard();
     hideTooltip();
@@ -1107,15 +1142,20 @@ document.addEventListener('keydown', (event) => {
   const typing = event.target instanceof HTMLInputElement && !['radio', 'checkbox'].includes(event.target.type);
   if (event.key === 'Escape' && !toolsPanel.hidden) {
     setToolsOpen(false);
-    toolsTrigger.focus();
+    toolsToggle.focus();
     return;
   }
   if (event.key === 'Escape' && city && city.explorationMode() !== 'orbit') {
     city.setExploration('orbit');
-    cameraMode.focus();
+    (videoPanel.hidden ? cameraToggle : videoButton).focus();
     return;
   }
   if (event.key === 'Escape' && !typing) {
+    if (!videoPanel.hidden) {
+      setVideoOpen(false);
+      videoToggle.focus();
+      return;
+    }
     if (!cameraPanel.hidden) {
       setCameraOpen(false);
       cameraToggle.focus();
@@ -1126,15 +1166,21 @@ document.addEventListener('keydown', (event) => {
       els.btnGraphics.focus();
       return;
     }
+    if (!repoPanel.hidden) {
+      setRepoOpen(false);
+      repoToggle.focus();
+      return;
+    }
     if (!els.card.hidden) {
       const focused = els.card.contains(document.activeElement);
       closeCard();
-      if (focused) els.findInput.focus();
+      if (focused) repoToggle.focus();
     }
     hideToast();
   }
   if (event.key === '/' && !event.ctrlKey && !event.altKey && !event.metaKey && !typing && state.mode === 'explore') {
     event.preventDefault();
+    if (repoPanel.hidden) repoToggle.click();
     els.findInput.focus();
   }
 });
@@ -1156,34 +1202,69 @@ let linkedRevision;
 
 const toolsToggle = $('open-tools');
 const videoToggle = $('open-video');
-let toolsTrigger = toolsToggle;
+const videoPanel = $('video-tools');
+const videoStatus = $('video-status');
 
-function setToolsOpen(open, trigger = toolsTrigger) {
-  toolsTrigger = trigger;
+function setToolsOpen(open) {
   toolsPanel.hidden = !open;
   document.body.classList.toggle('has-city-tools', open);
   toolsToggle.setAttribute('aria-expanded', String(open));
-  videoToggle.setAttribute('aria-expanded', String(open));
   if (open) {
+    closeSidePanels();
+    setVideoOpen(false);
     setCameraOpen(false);
     setGraphicsOpen(false);
     setViewOpen(false);
-    if (trigger === videoToggle) {
-      const target = videoButton.disabled ? exportStatus : videoButton;
-      $('media-tools').scrollIntoView({ block: 'start' });
-      target.focus({ preventScroll: true });
-    } else {
-      toolsPanel.scrollTop = 0;
-      $('close-tools').focus();
-    }
+    toolsPanel.scrollTop = 0;
+    $('close-tools').focus();
   }
 }
 
-toolsToggle.addEventListener('click', () => setToolsOpen(toolsPanel.hidden || toolsTrigger !== toolsToggle, toolsToggle));
-videoToggle.addEventListener('click', () => setToolsOpen(toolsPanel.hidden || toolsTrigger !== videoToggle, videoToggle));
+function setVideoOpen(open) {
+  videoPanel.hidden = !open;
+  videoToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    closeSidePanels();
+    setToolsOpen(false);
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+    setViewOpen(false);
+    videoStatus.textContent ||= videoAvailability();
+    (videoButton.disabled ? $('close-video') : videoButton).focus();
+  }
+}
+
+toolsToggle.addEventListener('click', () => setToolsOpen(toolsPanel.hidden));
+videoToggle.addEventListener('click', () => setVideoOpen(videoPanel.hidden));
 $('close-tools').addEventListener('click', () => {
   setToolsOpen(false);
-  toolsTrigger.focus();
+  toolsToggle.focus();
+});
+$('close-video').addEventListener('click', () => {
+  setVideoOpen(false);
+  videoToggle.focus();
+});
+repoToggle.addEventListener('click', () => {
+  const open = repoPanel.hidden;
+  if (open) {
+    setToolsOpen(false);
+    setVideoOpen(false);
+    setViewOpen(false);
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+    if (compactLayout.matches) legendDetails.open = false;
+  }
+  setRepoOpen(open);
+});
+legendDetails.addEventListener('toggle', () => {
+  if (legendDetails.open && compactLayout.matches) {
+    setRepoOpen(false);
+    setToolsOpen(false);
+    setVideoOpen(false);
+    setViewOpen(false);
+    setCameraOpen(false);
+    setGraphicsOpen(false);
+  }
 });
 
 function applyPreferences(save) {
@@ -1264,7 +1345,9 @@ function resetExtras() {
   historyPicker.disabled = false;
   historyStatus.textContent = '';
   $('manual-link').hidden = true;
-  exportStatus.textContent = videoAvailability();
+  exportStatus.textContent = '';
+  videoStatus.textContent = videoAvailability();
+  setVideoOpen(false);
   shareStatus.textContent = '';
 }
 
@@ -1399,6 +1482,7 @@ function download(url, suffix) {
   const image = suffix.endsWith('.png');
   link.href = url;
   link.download = 'codecity-' + suffix;
+  (image ? $('media-tools') : $('video-result')).appendChild($('export-preview'));
   $('export-preview').hidden = false;
   $('image-preview').hidden = !image;
   $('video-preview').hidden = image;
@@ -1443,36 +1527,40 @@ videoButton.addEventListener('click', () => {
     const name = state.current.data.fullName.replace('/', '-');
     const chunks = [];
     recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-    recorder.onerror = () => { exportStatus.textContent = 'The browser could not encode this video.'; };
+    recorder.onerror = () => { videoStatus.textContent = 'The browser could not encode this video.'; };
     recorder.onstop = () => {
       clearTimeout(timer);
       stream.getTracks().forEach(track => track.stop());
       recording = null;
       videoButton.textContent = 'Record tour video';
+      setPressed(videoButton, false);
+      videoToggle.classList.remove('is-recording');
       if (repo !== latestData) return;
       if (city.explorationMode() === 'tour') city.setExploration('orbit');
       if (!chunks.length) {
-        exportStatus.textContent = 'No frames recorded. Try again with the tab visible.';
+        videoStatus.textContent = 'No frames recorded. Try again with the tab visible.';
         return;
       }
       const url = URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType }));
       download(url, name + (recorder.mimeType.includes('mp4') ? '.mp4' : '.webm'));
-      exportStatus.textContent = 'Tour video prepared.';
+      videoStatus.textContent = 'Tour video prepared.';
     };
     if (!city.setExploration('tour')) {
       stream.getTracks().forEach(track => track.stop());
-      exportStatus.textContent = 'Turn off reduced motion to record an animated tour.';
+      videoStatus.textContent = 'Turn off reduced motion to record an animated tour.';
       return;
     }
     recorder.start();
     recording = recorder;
     videoButton.textContent = 'Stop and save';
-    exportStatus.textContent = 'Recording the tour…';
+    setPressed(videoButton, true);
+    videoToggle.classList.add('is-recording');
+    videoStatus.textContent = 'Recording the tour…';
     const timer = setTimeout(stopRecording, 15000);
   } catch {
     stream?.getTracks().forEach(track => track.stop());
     if (city.explorationMode() === 'tour') city.setExploration('orbit');
-    exportStatus.textContent = 'This browser could not start recording. PNG export is available.';
+    videoStatus.textContent = 'This browser could not start recording. PNG export is available.';
   }
 });
 

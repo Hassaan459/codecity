@@ -21,7 +21,7 @@
 
   <!-- Landing: the wordmark sits over a live demo skyline like a city sign. -->
   <main class="hero" id="hero">
-    <h1 class="hero__title">Code<span>City</span></h1>
+    <h1 class="hero__title">CodeCity</h1>
     <p class="hero__lede">
       Explore a GitHub repository as a 3D city. Folders become districts,
       and bigger files become taller buildings.
@@ -47,13 +47,19 @@
       <button type="button" class="chip" data-repo="BurntSushi/ripgrep">BurntSushi/ripgrep</button>
       <button type="button" class="chip" data-repo="Hassaan459/FixForFlex">Hassaan459/FixForFlex</button>
     </div>
-    <button type="button" class="chip sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
   </main>
+
+  <button type="button" class="sky-switch" data-sky-toggle title="Toggle Day / Night" aria-label="Daylight" aria-pressed="false">
+    <span class="sky-switch__night"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.8 12.4A7 7 0 0 1 7.6 3.2a7 7 0 1 0 9.2 9.2Z"/></svg>Night</span>
+    <span class="sky-switch__day"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2m0 12v2M2 10h2m12 0h2M4.3 4.3l1.4 1.4m8.6 8.6 1.4 1.4M4.3 15.7l1.4-1.4m8.6-8.6 1.4-1.4"/></svg>Day</span>
+  </button>
 
   <!-- Explore mode chrome -->
   <header class="topbar" id="topbar" inert>
     <a class="topbar__mark" href="./" id="home-link" aria-label="CodeCity home">CodeCity</a>
     <div class="topbar__form-slot" id="topbar-form-slot"></div>
+    <button type="button" class="btn btn--ghost" id="repo-toggle" aria-controls="repo-panel" aria-expanded="true">Repo</button>
+    <button type="button" class="btn btn--ghost" id="open-tools" title="History, sharing and export" aria-controls="city-tools" aria-expanded="false">Tools</button>
     <button type="button" class="btn btn--ghost" id="view-toggle" aria-controls="view-panel" aria-expanded="false">View</button>
   </header>
 
@@ -78,12 +84,6 @@
       </p>
     </details>
     <p id="snapshot-note" class="snapshot-note" hidden></p>
-    <div class="repo-tool-links">
-      <button type="button" class="tool-link" id="open-tools" aria-controls="city-tools" aria-expanded="false">History &amp; sharing</button>
-      <button type="button" class="tool-link" id="open-video" aria-controls="city-tools" aria-expanded="false">Video export</button>
-      <button type="button" class="btn btn--ghost" id="start-drive" aria-describedby="drive-status">Drive</button>
-    </div>
-    <p id="drive-status" class="snapshot-note" role="status"></p>
     <details class="file-view">
       <summary>File view and folders</summary>
       <label><input type="checkbox" id="source-only" /> Source only</label>
@@ -134,6 +134,13 @@
     </div>
   </section>
 
+  <div class="drive-launch" id="drive-launch" inert>
+    <p id="drive-status" class="panel" role="status"></p>
+    <button type="button" class="btn" id="start-drive" aria-describedby="drive-status">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><circle cx="10" cy="10" r="2"/><path d="M3 8h5m4 0h5m-7 4v5"/></svg>Drive
+    </button>
+  </div>
+
   <nav class="view-tools" id="view-tools" aria-label="View controls" inert>
     <button type="button" class="icon-btn" id="btn-explore" data-tip="Camera modes" aria-label="Camera modes" aria-expanded="false" aria-controls="explore-tools">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" d="M16 4l-4.1 12-2.6-5.3L4 8.1z"/></svg>
@@ -149,6 +156,9 @@
     </button>
     <button type="button" class="icon-btn" id="btn-shot" data-tip="Save as image" aria-label="Save as image">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M2.5 6.5h3l1.5-2h6l1.5 2h3v9h-15z"/><circle cx="10" cy="11" r="2.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="open-video" data-tip="Record tour" aria-label="Record tour" aria-controls="video-tools" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="5" width="11" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m13 8 5-3v10l-5-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
     </button>
     <button type="button" class="icon-btn" id="btn-graphics" data-tip="Graphics" aria-label="Graphics settings" aria-expanded="false" aria-controls="graphics-panel">
       <svg viewBox="0 0 20 20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 5.5h8M15 5.5h2M3 10h2M9 10h8M3 14.5h6M13 14.5h4"/><circle cx="13" cy="5.5" r="2"/><circle cx="7" cy="10" r="2"/><circle cx="11" cy="14.5" r="2"/></g></svg>
@@ -178,11 +188,11 @@
 
   <section class="panel city-options" id="city-tools" aria-labelledby="city-tools-title" hidden>
     <div class="tools-heading">
-      <h2 id="city-tools-title">City tools</h2>
-      <button type="button" class="tool-link" id="close-tools">Close</button>
+      <h2 id="city-tools-title">History &amp; sharing</h2>
+      <button type="button" class="icon-btn close-panel" id="close-tools" aria-label="Close city tools"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg></button>
     </div>
     <section class="tool-section" aria-labelledby="history-title">
-      <h3 id="history-title">History</h3>
+      <h3 id="history-title"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/></svg>History</h3>
       <label class="sr-only" for="snapshot">Snapshot date</label>
       <select id="snapshot">
         <option value="0">Current branch</option>
@@ -195,19 +205,18 @@
       <p id="history-status" role="status"></p>
     </section>
     <section class="tool-section" aria-labelledby="sharing-title">
-      <h3 id="sharing-title">Share</h3>
+      <h3 id="sharing-title"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="14.5" cy="4.5" r="2.5"/><circle cx="5" cy="10" r="2.5"/><circle cx="14.5" cy="15.5" r="2.5"/><path d="m7.2 8.7 5.1-3m-5.1 5.6 5.1 3"/></svg>Sharing</h3>
       <div class="tool-actions">
         <button class="btn btn--ghost" id="copy-view">Copy view link</button>
-        <button class="btn btn--ghost" id="copy-file">Copy file link</button>
+        <button class="btn btn--ghost" id="copy-file" disabled>Copy file link</button>
       </div>
       <input type="text" id="manual-link" aria-label="Link to copy" readonly hidden />
       <p id="share-status" role="status"></p>
     </section>
     <section class="tool-section" id="media-tools" aria-labelledby="export-title">
-      <h3 id="export-title">Export</h3>
+      <h3 id="export-title"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v10m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>Export</h3>
       <div class="tool-actions">
         <button class="btn btn--ghost" id="large-shot">High-res PNG</button>
-        <button type="button" class="btn btn--ghost" id="tour-video" aria-describedby="export-status">Record tour video</button>
       </div>
       <label class="export-brand"><input type="checkbox" id="brand-shot" /> Include repository name in PNG</label>
       <p id="export-status" role="status" tabindex="-1"></p>
@@ -233,6 +242,16 @@
     </details>
   </section>
 
+  <section class="panel city-options" id="video-tools" aria-labelledby="video-title" hidden>
+    <div class="tools-heading">
+      <h2 id="video-title">Record tour</h2>
+      <button type="button" class="icon-btn close-panel" id="close-video" aria-label="Close recording controls"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg></button>
+    </div>
+    <p id="video-status" role="status"></p>
+    <button type="button" class="btn" id="tour-video" aria-describedby="video-status" aria-pressed="false">Record tour video</button>
+    <div id="video-result"></div>
+  </section>
+
   <section class="panel city-options" id="explore-tools" aria-label="Explore the city" hidden>
     <label for="explore-mode">Camera</label>
     <select id="explore-mode">
@@ -252,7 +271,6 @@
         <span id="drive-gear" class="drive-hud__gear" aria-label="Forward">D</span>
       </div>
       <div class="drive-hud__actions">
-        <button type="button" class="btn btn--ghost sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
         <button type="button" class="btn btn--ghost" id="reset-car" aria-keyshortcuts="R">Reset car</button>
         <button type="button" class="btn btn--ghost" id="exit-drive" aria-keyshortcuts="Escape">Exit drive</button>
       </div>
@@ -264,8 +282,8 @@
         <button type="button" data-drive-control="right" aria-label="Steer right">→</button>
       </div>
       <div class="drive-hud__touch-group">
-        <button type="button" data-drive-control="handbrake" aria-label="Handbrake">Slide</button>
-        <button type="button" data-drive-control="back">Brake / Rev</button>
+        <button type="button" data-drive-control="handbrake" aria-label="Handbrake">Handbrake</button>
+        <button type="button" data-drive-control="back">Reverse</button>
         <button type="button" data-drive-control="forward">Gas</button>
       </div>
     </div>
@@ -274,12 +292,11 @@
   <section class="panel view-panel" id="view-panel" aria-labelledby="view-title" hidden>
     <div class="tools-heading">
       <h2 id="view-title">View</h2>
-      <button type="button" class="tool-link" id="view-close" aria-label="Close view settings">Close</button>
+      <button type="button" class="icon-btn close-panel" id="view-close" aria-label="Close view settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m5 5 10 10M15 5 5 15"/></svg></button>
     </div>
     <div class="tool-actions">
       <button type="button" class="btn btn--ghost" id="fullscreen" hidden>Enter fullscreen</button>
       <button type="button" class="btn btn--ghost" id="focus-view">Hide panels</button>
-      <button type="button" class="btn btn--ghost sky-toggle" data-sky-toggle aria-pressed="false">Daylight preview</button>
     </div>
     <p id="view-status" role="status"></p>
     <h3>Explore a city</h3>
