@@ -13,9 +13,9 @@ import { DISTRICT_GAP } from './layout.js';
 import { mulberry32, hashString } from './utils.js';
 
 const HALF = DISTRICT_GAP / 2;
-const RIVER_SETBACK = 13; // from the plots' edge to the near bank
+const RIVER_SETBACK = DISTRICT_GAP + 4; // from the plots' edge to the near bank
 const MAX_TREES = 6000;
-const BRIDGE_WIDTH = 10;
+const BRIDGE_WIDTH = 9.2;
 const BRIDGE_DECK = 0.7; // height of the bridge's road surface
 
 /**
@@ -201,8 +201,8 @@ export function planOutskirts(bounds, anchor, seed) {
   };
   let chains = 0;
 
-  const collector = { width: 10, lamps: 26, dashes: true, kind: 'collector', reach: 14 };
-  const local = { width: 7, lamps: 34, dashes: false, kind: 'local', reach: 10 };
+  const collector = { width: 8.8, lamps: 26, dashes: true, kind: 'collector', reach: 0 };
+  const local = { width: 6.4, lamps: 34, dashes: false, kind: 'local', reach: 0 };
   const culs = []; // cul-de-sac ends {x, z, ux, uz}
 
   /** Grows a winding road from (x, z) heading `dir`, in straight pieces. */

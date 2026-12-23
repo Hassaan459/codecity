@@ -15,7 +15,7 @@ import * as THREE from 'three';
  * higher, so the shadows stay short and readable.)
  */
 export const MOON_DIR = new THREE.Vector3(0.8437, 0, -0.5369).multiplyScalar(Math.cos(THREE.MathUtils.degToRad(6))).setY(Math.sin(THREE.MathUtils.degToRad(6))).normalize();
-export const SUN_DIR = new THREE.Vector3(-0.55, 0.82, 0.42).normalize();
+export const SUN_DIR = new THREE.Vector3(-0.63, 0.67, 0.43).normalize();
 const glslVec3 = (v) => `vec3(${v.x.toFixed(5)}, ${v.y.toFixed(5)}, ${v.z.toFixed(5)})`;
 
 // Value noise shared by the wet-road material and the light reflections,
@@ -40,12 +40,12 @@ const NOISE_GLSL = /* glsl */ `
 // and roughness into RGB, so each layer needs only one extra lookup.
 export function loadGroundTextures(renderer) {
   const loader = new THREE.TextureLoader();
-  const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
   function load(name, color = true) {
     const t = loader.load(`assets/textures/${name}.webp`);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     if (color) t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = color ? anisotropy : 1;
+    t.anisotropy = anisotropy;
     return t;
   }
   const noise = load('variation', false);
@@ -129,9 +129,11 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
       .replace(
         '#include <map_fragment>',
         `vec2 p = vGroundWorld.xz;
+        // On vertical kerb and retaining-wall faces, project along the wall.
+        if (abs(vGroundUp) < 0.5) p = vec2(vGroundWorld.x + vGroundWorld.z, vGroundWorld.y);
         vec2 groundUv = p / uGroundScale;
         float distToEye = distance(cameraPosition, vGroundWorld);
-        float closeUp = 1.0 - smoothstep(8.0, 45.0, distToEye);
+        float closeUp = 1.0 - smoothstep(16.0, 72.0, distToEye);
         // Continuous coordinates keep mip selection stable while the camera moves.
         vec3 broad = texture2D(uVariation, p / 151.0).rgb;
         // Break up the noise tile itself in aerial views.
@@ -174,22 +176,28 @@ export function texturize(material, set, { scale = 4, wet = 0, bump = 1, envMap 
           groundTex = mix(groundTex, soil, bare);
           stain = smoothstep(0.52, 0.76, field.b);
           groundTex *= mix(1.0, 0.54, stain);
+          // At city scale the small photo tiles resolve to their mean. Blend
+          // into broad meadows and soil patches instead of a repeated mosaic.
+          vec3 landscape = texture2D(uVariation, p / 1270.0).rgb;
+          float meadow = smoothstep(0.28, 0.75, landscape.r);
+          vec3 distantGrass = mix(vec3(0.12, 0.16, 0.055), vec3(0.21, 0.28, 0.105), meadow);
+          groundTex = mix(groundTex, distantGrass, smoothstep(180.0, 1200.0, distToEye) * 0.7);
         #elif defined(GROUND_ASPHALT)
           // Signed cross-road coordinate and distance along each strip.
           float edge = smoothstep(0.77, 0.98, abs(vRoad.x) + (spots.r - 0.5) * 0.19);
           edge *= smoothstep(0.37, 0.62, spots.g) * smoothstep(0.0, 0.16, min(vRoad.y, 1.0 - vRoad.y));
           float repair = smoothstep(0.60, 0.65, field.g);
           stain = smoothstep(0.70, 0.82, spots.r) * smoothstep(0.38, 0.6, broad.b);
-          groundTex *= 0.47;
+          groundTex *= 0.66;
           if (uDetail > 0.5) {
             vec3 cracked = texture2D(uCracks, altUv * 0.71).rgb;
             if (uDetail > 1.5) {
               cracked = mix(cracked, texture2D(uCracks, groundUv.yx * 0.83).rgb, blendTile);
             }
-            groundTex = mix(groundTex, cracked, smoothstep(0.43, 0.64, field.r) * (1.0 - repair));
+            groundTex = mix(groundTex, cracked * 0.72, smoothstep(0.51, 0.72, field.r) * (1.0 - repair) * 0.64);
           }
-          groundTex *= mix(1.0, 0.62, repair) * mix(1.0, 0.34, stain);
-          groundTex *= mix(vec3(1.0), vec3(1.75, 1.57, 1.32), edge);
+          groundTex *= mix(1.0, 0.78, repair) * mix(1.0, 0.58, stain);
+          groundTex *= mix(vec3(1.0), vec3(1.17, 1.11, 1.04), edge);
         #else
           stain = smoothstep(0.55, 0.73, field.g);
           groundTex *= mix(vec3(1.0), vec3(0.58, 0.53, 0.46), stain);
@@ -251,11 +259,14 @@ export function createSkyEnvironment(renderer, daylight = false) {
           vec3 d = normalize(vDir);
           float h = d.y;
           #ifdef DAYLIGHT
-          vec3 c = mix(vec3(0.64, 0.76, 0.85), vec3(0.18, 0.39, 0.68), smoothstep(0.0, 0.87, h));
+          vec3 c = mix(vec3(0.66, 0.78, 0.91), vec3(0.095, 0.29, 0.65), smoothstep(0.0, 0.87, h));
           c = mix(c, vec3(0.24, 0.26, 0.23), smoothstep(0.0, 0.45, -h));
           float sun = max(dot(d, ${glslVec3(SUN_DIR)}), 0.0);
           c += vec3(2.0, 1.82, 1.51) * smoothstep(0.9991, 0.9995, sun);
-          c += vec3(0.09, 0.08, 0.06) * pow(sun, 10.0);
+          c += vec3(0.2, 0.17, 0.11) * pow(sun, 14.0);
+          // Broad reflected cloud banks, consistent with the blue daylight dome.
+          float cloud = sin(d.x * 15.0 + d.z * 6.0) * sin(d.z * 12.0 - d.x * 4.0);
+          c = mix(c, vec3(0.85, 0.9, 0.95), smoothstep(0.35, 0.85, cloud) * smoothstep(0.05, 0.4, h) * 0.47);
           #else
           vec3 top = vec3(0.012, 0.018, 0.045);
           vec3 mid = vec3(0.04, 0.055, 0.11);

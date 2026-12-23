@@ -180,14 +180,24 @@ export function createVehicleModels() {
 
 /** A person about 1.05 tall: clothes (body + legs) and a head, separately coloured. */
 export function createPersonModel() {
+  // The figures face +x. Tapered limbs and a defined shoulder line are
+  // readable at pavement distance while keeping a small instanced mesh.
   const body = merge([
-    new THREE.CylinderGeometry(0.12, 0.15, 0.48, 8).translate(0, 0.66, 0),
-    new THREE.BoxGeometry(0.11, 0.44, 0.11).translate(0, 0.22, 0.06),
-    new THREE.BoxGeometry(0.11, 0.44, 0.11).translate(0, 0.22, -0.06),
-    new THREE.CylinderGeometry(0.035, 0.035, 0.4, 5).translate(0, 0.66, 0.17),
-    new THREE.CylinderGeometry(0.035, 0.035, 0.4, 5).translate(0, 0.66, -0.17),
+    new THREE.CylinderGeometry(0.15, 0.105, 0.39, 8).scale(0.72, 1, 1).translate(0, 0.64, 0),
+    new THREE.SphereGeometry(0.12, 8, 6).scale(0.74, 0.62, 1.14).translate(0, 0.79, 0),
+    new THREE.CylinderGeometry(0.085, 0.09, 0.13, 8).scale(0.82, 1, 1.25).translate(0, 0.43, 0),
+    ...[-1, 1].flatMap(side => [
+      new THREE.CylinderGeometry(0.053, 0.046, 0.39, 6).rotateZ(side * 0.12).translate(side * 0.035, 0.24, side * 0.075),
+      new THREE.BoxGeometry(0.17, 0.065, 0.105).translate(0.04 + side * 0.035, 0.035, side * 0.075),
+      new THREE.CylinderGeometry(0.041, 0.032, 0.30, 6).rotateX(-side * 0.13).rotateZ(-side * 0.13).translate(0, 0.64, side * 0.155),
+      new THREE.SphereGeometry(0.034, 6, 4).translate(side * 0.02, 0.47, side * 0.17),
+    ]),
   ]);
-  const head = new THREE.SphereGeometry(0.1, 10, 8).translate(0, 0.99, 0);
+  const head = merge([
+    new THREE.CylinderGeometry(0.044, 0.05, 0.10, 8).translate(0, 0.86, 0),
+    new THREE.SphereGeometry(0.094, 10, 8).scale(0.86, 1.13, 0.82).translate(0, 0.976, 0),
+    new THREE.SphereGeometry(0.024, 6, 4).scale(1.15, 1, 0.85).translate(0.086, 0.975, 0),
+  ]);
   return { body, head };
 }
 

@@ -41,7 +41,7 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | `src/github.js` | Fetches the repository's file tree from the GitHub API |
 | `src/layout.js` | Turns the tree into districts, blocks, buildings, streets and parks; streets come in three widths (arterials, avenues, local streets), small cities get longer blocks with fewer cross streets, and some blocks are left open as tree-lined squares |
 | `src/lighting.js` | Night lighting: every street lamp, porch light and shop window is baked into one light map per city, which every surface reads (so thousands of lamps cost one texture lookup), plus soft shadowing where buildings meet the ground and the final colour grade |
-| `src/realism.js` | Ground textures, wet streets, sky reflections, and reflected street lights |
+| `src/realism.js` | Ground textures, wet streets, day and night sky reflections, and reflected street lights |
 | `src/trees.js` | Realistic trees: bark-textured trunks and limbs carrying cards of photographed leaves near the camera, and pictures of those same trees (baked once at load, with their lighting directions) further away, so tens of thousands of trees stay smooth |
 | `src/assets.js` | Loads the downloaded car models, with simple stand-ins for drawing far away |
 | `src/outskirts.js` | Plans the river, its islands, the bridge, and suburbs of winding streets, cul-de-sacs and houses |
@@ -50,7 +50,7 @@ Plain JavaScript and [three.js](https://threejs.org), with no framework or bundl
 | `src/drive.js` | Player steering, braking, grip, road and building collisions, and bridge elevation |
 | `src/player-car.js` | The original player coupe with steerable wheels and brake lights |
 | `src/models.js` | Builds the models: loads the cars, and makes buses, people, boats, clouds, roofs, lamps and signals |
-| `src/scene.js` | Renders it all: buildings with shader-drawn windows, streets, houses, trees, traffic, pedestrians, the night sky with its moon and stars, bloom and the camera |
+| `src/scene.js` | Renders it all: buildings with photo-textured facades and shader-drawn windows, streets, houses, trees, traffic, pedestrians, day and night skies, bloom and the camera |
 | `src/main.js` | The interface: search, legend, file card and view controls |
 
 The GitHub API allows 60 requests an hour without signing in. Each city uses two, and results are cached for the browser session.
@@ -68,4 +68,4 @@ Houses are modelled in code (`src/houses.js`) and dressed with CC0 photo texture
 
 Ground textures in `assets/textures` come from [Poly Haven](https://polyhaven.com/license) (CC0). The 2K WebP base colours use [Grass Ground](https://polyhaven.com/a/grass_ground), [Asphalt 04](https://polyhaven.com/a/asphalt_04) and [Concrete Pavement](https://polyhaven.com/a/concrete_pavement). Each 1K surface map packs the matching OpenGL normal X and Y into red and green and roughness into blue. [Withered Grass](https://polyhaven.com/a/withered_grass), [Brown Mud 03](https://polyhaven.com/a/brown_mud_03) and [Asphalt 02](https://polyhaven.com/a/asphalt_02) supply the 1K dry grass, dirt and crack layers. A generated seamless noise map controls blending, stains and colour variation.
 
-Low keeps the two offset or rotated base samples and noise masks. Medium adds the secondary photos, surface maps and regional colour variation. High and Ultra add fine grain that fades with distance and a second crack direction. Auto drops these layers on its two lowest rungs.
+High-resolution ground maps use anisotropic filtering for grazing views. Building facades reuse the credited stucco photograph, and roof and concrete finishes reuse the pavement surface maps. Low keeps the two offset or rotated base samples and noise masks. Medium adds the secondary photos, surface maps and regional colour variation. High and Ultra add fine grain that fades with distance and a second crack direction. Auto drops these layers on its two lowest rungs.

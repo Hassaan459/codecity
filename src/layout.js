@@ -45,11 +45,11 @@ export const BUILDING_GAP = 0.5;
 //             double centre line, traffic lights where they meet main roads
 //   avenue    between districts and now and then inside one: a lane each
 //             way, dashed centre line, parking both sides
-//   local     inside neighbourhoods: narrow, unmarked, parking on one side
-const LOCAL_STREET = 8;
-const AVENUE_WIDTH = 12;
-export const ARTERIAL_WIDTH = 17;
-const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 19, dashes: false, kind: 'local' };
+//   local     inside neighbourhoods: narrow, unmarked, no curbside parking
+const LOCAL_STREET = 7.2;
+const AVENUE_WIDTH = 11;
+export const ARTERIAL_WIDTH = 15.5;
+const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 22, dashes: false, kind: 'local' };
 const AVENUE_OPTS = { width: AVENUE_WIDTH, lamps: 15, dashes: true, kind: 'avenue' };
 const ARTERIAL_OPTS = { width: ARTERIAL_WIDTH, lamps: 14, dashes: true, kind: 'arterial' };
 
@@ -676,7 +676,8 @@ function gridMetrics(files, rand, sparse = 0) {
         avenueEvery = 3 + Math.floor(rand() * 3);
       }
       band.avenue = avenue;
-      band.gapAfter = avenue ? AVENUE_WIDTH : LOCAL_STREET * (0.95 + rand() * 0.2);
+      band.gapAfter = avenue ? AVENUE_WIDTH : LOCAL_STREET;
+      if (!avenue) rand(); // preserve the seeded block-packing stream
       z += band.gapAfter;
     }
   });

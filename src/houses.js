@@ -620,9 +620,10 @@ const HOUSE_VERTEX = /* glsl */ `
 // without shifting the house's colour (and near matches far).
 const TEX_AVG = { brick: [0.15, 0.095, 0.078], siding: 0.052, stucco: 0.419, roof: 0.248 };
 
-function createNearMaterial(tex, envMap) {
+function createNearMaterial(tex, envMap, day) {
   const material = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0, envMap, envMapIntensity: 0.9 });
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uHouseDay = day;
     for (const [name, t] of Object.entries(tex)) shader.uniforms[`uH_${name}`] = { value: t };
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -639,6 +640,7 @@ function createNearMaterial(tex, envMap) {
         `#include <common>
         ${HOUSE_GLSL}
         ${samplers}
+        uniform float uHouseDay;
         varying vec2 vHouseUv;
         varying float vHousePart;
         float houseLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }`
@@ -697,7 +699,7 @@ function createNearMaterial(tex, envMap) {
           vec2 room = floor(vHouseWorld.xz * 0.7) + floor(vHouseWorld.y * 0.6) * 7.0;
           float lit = hHome * step(0.42, houseHash(room + vHouseId));
           float shade = houseHash(room + vHouseId + 2.0);
-          hAlb = vec3(0.012, 0.014, 0.018);
+          hAlb = mix(vec3(0.012, 0.014, 0.018), vec3(0.045, 0.075, 0.11), uHouseDay);
           hRough = 0.06;
           hEmit = lit * (0.7 + 0.5 * shade);
           hEmitColor = mix(vec3(1.0, 0.58, 0.26), vec3(1.0, 0.78, 0.5), step(0.7, shade));
@@ -757,7 +759,7 @@ function createNearMaterial(tex, envMap) {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += hEmitColor * hEmit;`
+        totalEmissiveRadiance += hEmitColor * hEmit * mix(1.0, 0.018, uHouseDay);`
       );
   };
   material.customProgramCacheKey = () => 'codecity-house-v2';
@@ -765,14 +767,15 @@ function createNearMaterial(tex, envMap) {
 }
 
 /** Far-away houses: the same wall, roof colours and a few lit windows. */
-function createFarMaterial() {
+function createFarMaterial(day) {
   const material = new THREE.MeshStandardMaterial({ roughness: 0.9 });
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uHouseDay = day;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nattribute float aRoof;\nvarying float vRoof;`)
       .replace('#include <project_vertex>', `#include <project_vertex>\n${HOUSE_VERTEX}\nvRoof = aRoof;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nvarying float vRoof;`)
+      .replace('#include <common>', `#include <common>\n${HOUSE_GLSL}\nuniform float uHouseDay;\nvarying float vRoof;`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -784,12 +787,12 @@ function createFarMaterial() {
         float pane = step(0.3, wx) * step(wx, 0.7) * step(0.35, wy) * step(wy, 0.75) * (1.0 - vRoof) * step(0.5, vHouseLocal.y);
         vec2 room = floor(vec2(along * 0.55, vHouseWorld.y * 0.62));
         float farLit = pane * step(0.3, houseHash(vHouseId + 9.1)) * step(0.45, houseHash(room + vHouseId));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.045), pane * (1.0 - farLit));`
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.035, 0.045), pane * (1.0 - farLit * (1.0 - uHouseDay)));`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vec3(1.0, 0.65, 0.35) * farLit * 1.0;`
+        totalEmissiveRadiance += vec3(1.0, 0.65, 0.35) * farLit * (1.0 - uHouseDay);`
       );
   };
   material.customProgramCacheKey = () => 'codecity-house-far-v2';
@@ -801,7 +804,7 @@ function createFarMaterial() {
  * { houses, material, farMaterial } once the textures are in, so no house
  * is ever drawn untextured.
  */
-export async function loadHouses(base, renderer, envMap) {
+export async function loadHouses(base, renderer, envMap, day) {
   const loader = new THREE.TextureLoader();
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const names = ['brick', 'siding', 'stucco', 'roof'];
@@ -817,5 +820,5 @@ export async function loadHouses(base, renderer, envMap) {
     )
   );
   const tex = Object.fromEntries(entries);
-  return { houses: buildHouseVariants(), material: createNearMaterial(tex, envMap), farMaterial: createFarMaterial() };
+  return { houses: buildHouseVariants(), material: createNearMaterial(tex, envMap, day), farMaterial: createFarMaterial(day) };
 }

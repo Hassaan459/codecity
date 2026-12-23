@@ -16,8 +16,9 @@ const CELL = 48;
  * @param {Array<{x1:number, z1:number, x2:number, z2:number, width:number, kind:string,
  *   elev?:number, dashes?:boolean, lamps?:number, cars?:boolean, reach?:number}>} input
  *   reach: how far a loose end may be extended to meet another road.
- * @param {{blockers?: Array<{x:number, y:number, width:number, depth:number}>}} [options]
+ * @param {{blockers?: Array<{x:number, y:number, width:number, depth:number}>, connectedOnly?: boolean}} [options]
  *   blockers: lots (layout coordinates, y = world z) no extension may cross.
+ *   connectedOnly: keep isolated passages separate from the vehicle network.
  * @returns {{
  *   nodes: Array<{x:number, z:number, edges:number[], width:number}>,
  *   edges: Array<{a:number, b:number, x1:number, z1:number, x2:number, z2:number,
@@ -27,7 +28,7 @@ const CELL = 48;
  *   dx/dz is the unit direction from a to b. A node's width is the widest
  *   road meeting there. lanes: per direction (see laneOffsets).
  */
-export function buildRoadGraph(input, { blockers = [] } = {}) {
+export function buildRoadGraph(input, { blockers = [], connectedOnly = false } = {}) {
   const segs = input
     .map((s) => ({ ...s }))
     .filter((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1) > 0.5);
@@ -123,13 +124,30 @@ export function buildRoadGraph(input, { blockers = [] } = {}) {
   const nodes = [];
   const nodeKey = new Map();
   const nodeAt = (x, z) => {
-    const key = `${Math.round(x * 2)},${Math.round(z * 2)}`;
-    let id = nodeKey.get(key);
-    if (id === undefined) {
-      id = nodes.length;
-      nodes.push({ x, z, edges: [], width: 0 });
-      nodeKey.set(key, id);
+    // Intersection parameters are rounded before splitting long segments.
+    // Search the surrounding cells as well: two coincident ends on either
+    // side of a cell boundary must still share one junction.
+    const ix = Math.floor(x * 2), iz = Math.floor(z * 2);
+    let closest = -1;
+    let distance = 0.31;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        for (const id of nodeKey.get(`${ix + dx},${iz + dz}`) || []) {
+          const node = nodes[id];
+          const d = Math.hypot(node.x - x, node.z - z);
+          if (d < distance) {
+            distance = d;
+            closest = id;
+          }
+        }
+      }
     }
+    if (closest >= 0) return closest;
+    const id = nodes.length;
+    nodes.push({ x, z, edges: [], width: 0 });
+    const key = `${ix},${iz}`;
+    if (!nodeKey.has(key)) nodeKey.set(key, []);
+    nodeKey.get(key).push(id);
     return id;
   };
 
@@ -187,11 +205,49 @@ export function buildRoadGraph(input, { blockers = [] } = {}) {
     nodes[e.a].width = Math.max(nodes[e.a].width, e.width);
     nodes[e.b].width = Math.max(nodes[e.b].width, e.width);
   });
-  return { nodes, edges };
+  if (!connectedOnly || !nodes.length) return { nodes, edges, walkways: [] };
+
+  // An enclosed access lane can be trapped between neighbouring plots with
+  // no safe route to the street grid. Keep it as a pedestrian passage, so no
+  // vehicles or road markings spawn on disconnected pieces of asphalt.
+  const visited = new Set();
+  let largest = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if (visited.has(i)) continue;
+    const component = [i];
+    visited.add(i);
+    for (const ni of component) {
+      for (const ei of nodes[ni].edges) {
+        const e = edges[ei];
+        const next = e.a === ni ? e.b : e.a;
+        if (!visited.has(next)) {
+          visited.add(next);
+          component.push(next);
+        }
+      }
+    }
+    if (component.length > largest.length) largest = component;
+  }
+  if (largest.length === nodes.length) return { nodes, edges, walkways: [] };
+  const ids = new Map(largest.map((id, i) => [id, i]));
+  const connected = largest.map(id => ({ ...nodes[id], edges: [] }));
+  const roads = [];
+  const walkways = [];
+  for (const e of edges) {
+    if (!ids.has(e.a)) {
+      walkways.push(e);
+      continue;
+    }
+    const a = ids.get(e.a), b = ids.get(e.b);
+    connected[a].edges.push(roads.length);
+    connected[b].edges.push(roads.length);
+    roads.push({ ...e, a, b });
+  }
+  return { nodes: connected, edges: roads, walkways };
 }
 
 // Roads this wide or wider carry two lanes each way.
-const TWO_LANE_WIDTH = 15;
+const TWO_LANE_WIDTH = 14.5;
 const lanesFor = (width) => (width >= TWO_LANE_WIDTH ? 2 : 1);
 
 /**
@@ -200,8 +256,8 @@ const lanesFor = (width) => (width >= TWO_LANE_WIDTH ? 2 : 1);
  * lines between them, so both agree.
  */
 export function laneOffsets(edge) {
-  if (edge.lanes === 2) return [edge.width * 0.11, edge.width * 0.3];
-  return [Math.min(2, Math.max(0.95, edge.width * 0.13))];
+  if (edge.lanes === 2) return [edge.width * 0.104, edge.width * 0.285];
+  return [Math.min(1.65, Math.max(1.12, edge.width * 0.145))];
 }
 
 /** Whether the segment a-b passes through lot b (shrunk a little). */

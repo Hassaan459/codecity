@@ -404,6 +404,10 @@ async function generate(raw, { push = true } = {}) {
 
     setBuildStage(4, 'Drawing the city');
     await nextPaint();
+    // A cached repository can arrive before the detailed environment models.
+    // Give those shared assets time to finish so a fast build does not lock
+    // a large city into the heavier fallback tree geometry.
+    await city.ready;
     if (id !== state.requestId) return;
 
     resetExtras();
