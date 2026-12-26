@@ -21,6 +21,7 @@
 
 import { getLanguage, mulberry32, hashString } from './utils.js';
 import { planArchitecture } from './architecture.js';
+import { refineUrbanBuildings } from './urban-buildings.js';
 
 // --- Tunable constants -------------------------------------------------------
 
@@ -136,6 +137,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
   const hotspots = pickHotspots(anchorWorld, cityWidth, cityDepth, skyRand);
 
   const buildings = [];
+  const parcels = urban ? [] : null;
   const cityBlocks = [];
   const innerStreets = [];
   const pockets = [];
@@ -144,7 +146,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 
   placed.forEach((d, districtIndex) => {
     const start = buildings.length;
-    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand, skyRand, hotspots, urban });
+    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand, skyRand, hotspots, urban, parcels });
 
     let maxHeight = 0;
     let totalSize = 0;
@@ -164,7 +166,6 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     });
   });
 
-  planArchitecture(buildings, districtOut, String(seed).toLowerCase());
   const { parks, streets } = planStreetsAndParks(rows, cityWidth, cityDepth);
 
   const bounds = {
@@ -175,7 +176,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     maxHeight: districtOut.reduce((m, d) => Math.max(m, d.maxHeight), 0),
   };
 
-  return {
+  const layout = {
     buildings,
     districts: districtOut,
     cityBlocks,
@@ -186,6 +187,19 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     bounds,
     anchor: anchorWorld,
   };
+  const unassigned = [];
+  if (urban) {
+    const districtIndices = new Map(placed.map((d, i) => [d, i]));
+    for (const row of rows) for (const col of row.columns) for (const d of col.items) {
+      const left = d.x - col.x;
+      const right = col.x + col.w - d.x - d.block.w;
+      if (left > 0) unassigned.push({ x: col.x, y: d.y, width: left, depth: d.block.d, district: districtIndices.get(d) });
+      if (right > 0) unassigned.push({ x: d.x + d.block.w, y: d.y, width: right, depth: d.block.d, district: districtIndices.get(d) });
+    }
+  }
+  refineUrbanBuildings(layout, parcels, urban, String(seed).toLowerCase(), unassigned);
+  planArchitecture(buildings, districtOut, String(seed).toLowerCase());
+  return layout;
 }
 
 // --- Downtown ------------------------------------------------------------------
@@ -913,9 +927,10 @@ function layoutGrid(files, grid, x, y, ctx) {
     const top = y + band.z;
     const before = b > 0 ? grid.bands[b - 1].gapAfter : 0;
     band.segments.forEach((seg, s) => {
+      const block = ctx.cityBlocks.length;
       ctx.cityBlocks.push({ x: x + seg.x, y: top, width: seg.w, depth: band.depth });
       const segId = segs.length;
-      segs.push({ x: x + seg.x, y: top, w: seg.w, d: band.depth, count: 0 });
+      segs.push({ x: x + seg.x, y: top, w: seg.w, d: band.depth, count: 0, block });
       // A cross street after every block but the last in the band.
       if (s < band.segments.length - 1) {
         const sx = x + seg.x + seg.w + LOCAL_STREET / 2;
@@ -986,6 +1001,7 @@ function layoutGrid(files, grid, x, y, ctx) {
     const by = front < 0 ? cz + setback : front > 0 ? cz + cd - setback - depth : cz + cd / 2 - depth / 2;
     const height = fileHeight(fileSize);
 
+    ctx.parcels?.push({ cx, cz, cw, cd, front, block: segs[cells[i].seg].block });
     ctx.buildings.push({
       x: bx,
       y: by,

@@ -780,7 +780,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
     const urban = urbanDensity(buildings.length);
     const outskirts = planOutskirts(bounds, anchor, seed, urban);
-    const infill = planInfill([...parks, ...pockets], streets, urban, seed);
+    const infill = layout.infill ?? planInfill([...parks, ...pockets], streets, urban, seed);
     const publicParks = infill.parks.filter(p => p.level == null);
     const courtyards = infill.parks.filter(p => p.level != null);
     outskirts.houses.push(...infill.houses);
@@ -790,7 +790,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // extended to meet the street beyond) and the suburbs' roads.
     const roads = buildRoadGraph(
       [...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 90) })), ...outskirts.streets, ...infill.streets],
-      { blockers: [...publicParks, ...cityBlocks, ...infill.blockers], connectedOnly: true }
+      { blockers: [...publicParks, ...(layout.roadBlocks ?? cityBlocks), ...infill.blockers], connectedOnly: true }
     );
     const signals = planSignals(roads, rand);
     const core = { minX: bounds.minX - DISTRICT_GAP, maxX: bounds.maxX + DISTRICT_GAP, minZ: bounds.minZ - DISTRICT_GAP, maxZ: bounds.maxZ + DISTRICT_GAP };
@@ -801,7 +801,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     buildLots(publicParks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(courtyards, rand, trees);
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
-    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, publicParks, cityBlocks);
+    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, publicParks, layout.roadBlocks ?? cityBlocks);
     fillGaps(core, cityBlocks, publicParks, roads.edges, outskirts.houses, trees, rand);
     const riverGlints = buildRiver(outskirts, lampPoints, rand, trees);
     const lampGlints = createLightReflections(lampPoints);
