@@ -13,9 +13,9 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { DISTRICT_GAP } from './layout.js';
+import { DISTRICT_GAP, urbanDensity } from './layout.js';
 import { FACADES, planArchitecture } from './architecture.js';
-import { planOutskirts } from './outskirts.js';
+import { planOutskirts, planInfill } from './outskirts.js';
 import { buildRoadGraph, laneOffsets } from './roads.js';
 import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } from './traffic.js';
 import { loadCars } from './assets.js';
@@ -778,12 +778,19 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     lateGroup.visible = false;
     cityGroup.add(lateGroup);
 
-    const outskirts = planOutskirts(bounds, anchor, seed);
+    const urban = urbanDensity(buildings.length);
+    const outskirts = planOutskirts(bounds, anchor, seed, urban);
+    const infill = planInfill([...parks, ...pockets], streets, urban, seed);
+    const publicParks = infill.parks.filter(p => p.level == null);
+    const courtyards = infill.parks.filter(p => p.level != null);
+    outskirts.houses.push(...infill.houses);
+    outskirts.trees.push(...infill.trees);
+    if (outskirts.terrain) buildTerrain(outskirts.terrain);
     // One road network for the whole map: city streets (whose ends may be
     // extended to meet the street beyond) and the suburbs' roads.
     const roads = buildRoadGraph(
-      [...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 90) })), ...outskirts.streets],
-      { blockers: [...parks, ...cityBlocks], connectedOnly: true }
+      [...streets.map(([x1, z1, x2, z2, o]) => ({ x1, z1, x2, z2, ...o, reach: o.reach ?? (o.kind === 'arterial' ? 8 : 90) })), ...outskirts.streets, ...infill.streets],
+      { blockers: [...publicParks, ...cityBlocks, ...infill.blockers], connectedOnly: true }
     );
     const signals = planSignals(roads, rand);
     const core = { minX: bounds.minX - DISTRICT_GAP, maxX: bounds.maxX + DISTRICT_GAP, minZ: bounds.minZ - DISTRICT_GAP, maxZ: bounds.maxZ + DISTRICT_GAP };
@@ -791,11 +798,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const trees = createTreeBatch();
     const parked = createParkedCars();
     buildPlots(cityBlocks);
-    buildLots(parks, downtown, radius, rand, trees, lateGroup, parked);
-    buildCourtyards(pockets, rand, trees);
+    buildLots(publicParks, downtown, radius, rand, trees, lateGroup, parked);
+    buildCourtyards(courtyards, rand, trees);
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
-    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, parks, cityBlocks);
-    fillGaps(core, cityBlocks, parks, roads.edges, outskirts.houses, trees, rand);
+    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, publicParks, cityBlocks);
+    fillGaps(core, cityBlocks, publicParks, roads.edges, outskirts.houses, trees, rand);
     const riverGlints = buildRiver(outskirts, lampPoints, rand, trees);
     const lampGlints = createLightReflections(lampPoints);
     if (lampGlints) cityGroup.add(lampGlints);
@@ -826,6 +833,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       center,
       downtown,
       radius,
+      urban,
       labels,
       lateGroup,
       beacons: beacons || !!outskirts.bridge,
@@ -984,11 +992,31 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     return mesh;
   }
 
-  /** Every city block: a raised pavement with a pale kerb, and the lot inside. */
-  /**
-   * Bare ground left inside the city (between districts, round odd corners)
-   * gets groves of trees and open meadows, so no patch looks unfinished.
-   */
+  /** The countryside mesh meets the shared flat urban ground below street level. */
+  function buildTerrain({ x0, z0, nx, nz, stepX, stepZ, elevations }) {
+    const positions = new Float32Array(elevations.length * 3);
+    const indices = [];
+    for (let j = 0; j <= nz; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const k = j * (nx + 1) + i;
+        positions.set([x0 + i * stepX, elevations[k], z0 + j * stepZ], k * 3);
+        if (i === nx || j === nz) continue;
+        const b = k + nx + 1;
+        if (Math.max(elevations[k], elevations[k + 1], elevations[b], elevations[b + 1]) > 0) {
+          indices.push(k, b, k + 1, k + 1, b, b + 1);
+        }
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, ground.material);
+    mesh.receiveShadow = true;
+    cityGroup.add(mesh);
+  }
+
+  /** Groves and meadows fill unused ground between developed districts. */
   function fillGaps(core, cityBlocks, parks, edges, houses, trees, rand) {
     const C = 3;
     const nx = Math.ceil((core.maxX - core.minX) / C);
@@ -1624,7 +1652,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * the odd pool. Low apartment blocks get flat roofs and rows of windows.
    */
   function buildHouses(houses, trees, outskirtsTrees, rand, parked) {
-    for (const t of outskirtsTrees) trees.add(t.x, 0, t.z, t.s, rand);
+    for (const t of outskirtsTrees) trees.add(t.x, t.y ?? 0, t.z, t.s, rand);
     if (!houses.length) return;
     const P = {
       lawn: [], lawnC: [], walls: [], wallC: [], gable: [], gableC: [], hip: [], hipC: [], flat: [],
@@ -3127,7 +3155,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const sphere = Math.hypot(radius, bounds.maxHeight * 0.5);
     // The bounding sphere is generous for a flat city, so tighten it on wide
     // screens; portrait screens need the full sphere or the edges get cut.
-    const tightness = camera.aspect >= 1 ? 0.78 : 0.88;
+    const tightness = camera.aspect >= 1 ? 0.78 - city.urban * 0.06 : 0.88 + city.urban * 0.12;
     const distance = (sphere / Math.sin(fitFov / 2)) * tightness;
 
     // Look across the city towards downtown, so the skyline builds up into
@@ -3136,16 +3164,17 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const away = tmpVec.set(center.x - downtown.x, 0, center.z - downtown.z);
     if (away.length() > radius * 0.15) azimuth = Math.atan2(away.x, away.z) + 0.4;
 
+    const downtownBias = camera.aspect >= 1 ? 0.2 : 0.2 * (1 - city.urban * 0.75);
     return {
       target: new THREE.Vector3(
-        THREE.MathUtils.lerp(center.x, downtown.x, 0.2),
+        THREE.MathUtils.lerp(center.x, downtown.x, downtownBias),
         bounds.maxHeight * 0.12,
-        THREE.MathUtils.lerp(center.z, downtown.z, 0.2)
+        THREE.MathUtils.lerp(center.z, downtown.z, downtownBias)
       ),
       // Narrow portrait screens need to stand further back than the usual
       // zoom-out limit allows, so lift the limit rather than crop the city.
       radius: (controls.maxDistance = Math.max(controls.maxDistance, distance * 1.25), distance),
-      polar: THREE.MathUtils.degToRad(54),
+      polar: THREE.MathUtils.degToRad(54 + city.urban * 5),
       azimuth,
     };
   }
@@ -3265,10 +3294,11 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       camera.far = far;
       camera.updateProjectionMatrix();
     }
-    scene.fog.near = daylight ? distance * 0.85 + radius * 0.48 : distance * 0.65 + radius * 0.32;
+    const urban = city?.urban ?? 0;
+    scene.fog.near = daylight ? distance * 0.85 + radius * (0.48 - urban * 0.18) : distance * 0.65 + radius * (0.32 - urban * 0.12);
     scene.fog.far = effects.atmosphere === false ? far * 2 : daylight
-      ? distance * 1.9 + radius * 3.9 + 180
-      : distance * 1.48 + radius * 2.6 + 105;
+      ? distance * 1.9 + radius * (3.9 - urban * 1.8) + 180
+      : distance * 1.48 + radius * (2.6 - urban * 1.0) + 105;
   }
 
   // --- Exploration ---------------------------------------------------------------
@@ -3292,9 +3322,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const nearby = city.grid.get(`${Math.floor(x / COLLISION_CELL)},${Math.floor(z / COLLISION_CELL)}`) || [];
     return nearby.some(i => {
       const building = city.buildings[i];
-      const r = city.centers[i * 3 + 2] + 0.35;
+      // The collision grid uses a generous radius for broad-phase lookups.
+      // Test the actual footprint here so wide towers don't block clear lanes.
+      const dx = x - city.centers[i * 3];
+      const dz = z - city.centers[i * 3 + 1];
+      const heading = building.heading || 0;
+      const c = Math.cos(heading), s = Math.sin(heading);
       return y < SLAB_HEIGHT + building.height + 0.5 &&
-        Math.abs(x - city.centers[i * 3]) < r && Math.abs(z - city.centers[i * 3 + 1]) < r;
+        Math.abs(dx * c - dz * s) < building.width / 2 + 0.35 &&
+        Math.abs(dx * s + dz * c) < building.depth / 2 + 0.35;
     });
   }
 
@@ -3304,7 +3340,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const previous = exploration;
     if (mode === 'drive') {
       city.drivingCourse ||= createDrivingCourse(city.roads, isSolid);
-      const spawn = city.drivingCourse.spawnNear(city.downtown.x, city.downtown.z);
+      const spawn = city.drivingCourse.spawnNear(city.downtown.x, city.downtown.z, city.urban * 18);
       if (!spawn) return false;
       driver = createDriver(city.drivingCourse, spawn);
     } else {
@@ -4048,7 +4084,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const size = Math.max(13, output.width * 0.018);
         const inset = size * 0.85;
         ctx.font = `600 ${size}px system-ui`;
-        const caption = `CodeCity  ·  ${brand}`;
+        const caption = `CodeCity  ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â·  ${brand}`;
         const width = Math.min(ctx.measureText(caption).width + inset * 2, output.width - inset * 2);
         ctx.fillStyle = '#101827e8';
         ctx.fillRect(inset, output.height - inset - size * 2, width, size * 2);

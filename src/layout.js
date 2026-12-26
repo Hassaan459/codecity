@@ -80,6 +80,12 @@ const MIN_BLOCK_FILES_SMALL = 10;
 const SMALL_CITY_FILES = 150;
 const BIG_CITY_FILES = 4000;
 
+// Blend urban planning on a logarithmic file-count scale.
+export function urbanDensity(fileCount) {
+  const t = Math.max(0, Math.min(1, Math.log(Math.max(1, fileCount) / 250) / Math.log(4000 / 250)));
+  return t * t * (3 - 2 * t);
+}
+
 // Tall buildings become stepped towers.
 const TIER_MIN_HEIGHT = 15;
 
@@ -113,16 +119,17 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
   const effectiveRoot = collapseToBranchPoint(root);
   const fileCount = treeData.filter((e) => e.type === 'blob').length;
   const sparse = Math.min(1, Math.max(0, Math.log(BIG_CITY_FILES / Math.max(fileCount, 1)) / Math.log(BIG_CITY_FILES / SMALL_CITY_FILES)));
-  const minBlockFiles = Math.round(MIN_BLOCK_FILES + (MIN_BLOCK_FILES_SMALL - MIN_BLOCK_FILES) * sparse);
+  const urban = urbanDensity(fileCount);
+  const minBlockFiles = Math.round(MIN_BLOCK_FILES + (MIN_BLOCK_FILES_SMALL - MIN_BLOCK_FILES) * sparse + urban * 18);
   const districts = buildTopLevelDistricts(effectiveRoot, minBlockFiles);
 
   for (const d of districts) {
-    sizeBlock(d.block, rand, sparse);
+    sizeBlock(d.block, rand, sparse, urban);
     d.files = allFiles(d.block);
     d.weight = d.files.reduce((sum, f) => sum + fileHeight(f.size) ** 2, 0);
   }
 
-  const { placed, rows, width: cityWidth, depth: cityDepth } = arrangeDistricts(districts, anchor, rand);
+  const { placed, rows, width: cityWidth, depth: cityDepth } = arrangeDistricts(districts, anchor, rand, urban);
   const anchorWorld = { x: anchor.u * cityWidth, z: anchor.v * cityDepth };
   // Heights get their own stream, so the street plan stays as it was.
   const skyRand = mulberry32(hashString(`${String(seed).toLowerCase()}#skyline`));
@@ -137,7 +144,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
 
   placed.forEach((d, districtIndex) => {
     const start = buildings.length;
-    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand, skyRand, hotspots });
+    placeBlock(d.block, d.x, d.y, anchorWorld, { buildings, cityBlocks, streets: innerStreets, pockets, trees, districtIndex, rand, skyRand, hotspots, urban });
 
     let maxHeight = 0;
     let totalSize = 0;
@@ -249,7 +256,7 @@ function pickAnchor(rand) {
  * everything leans towards it, so the outskirts end ragged instead of in a
  * hard rectangle.
  */
-function arrangeDistricts(districts, anchor, rand) {
+function arrangeDistricts(districts, anchor, rand, urban) {
   if (!districts.length) return { placed: [], rows: [], width: 0, depth: 0 };
 
   const area = districts.reduce((s, d) => s + (d.block.w + COLUMN_GAP) * (d.block.d + COLUMN_GAP), 0);
@@ -267,7 +274,7 @@ function arrangeDistricts(districts, anchor, rand) {
     const { width, depth } = packedExtent(candidate);
     const waste = (width * depth) / area;
     const aspect = Math.abs(Math.log(width / Math.max(depth, 1)));
-    const score = (waste + Math.max(0, aspect - 0.45) * 0.8) * (1 + rand() * 0.06);
+    const score = (waste + Math.max(0, aspect - 0.45 + urban * 0.25) * (0.8 + urban * 0.8)) * (1 + rand() * 0.06);
     if (score < bestScore) {
       bestScore = score;
       packed = candidate;
@@ -283,7 +290,7 @@ function arrangeDistricts(districts, anchor, rand) {
 
   // Now and then a column pulls away from its neighbour, leaving a wider lot
   // between them (it becomes a park), so streets don't all fall on a ruler.
-  const extras = rows.map((row) => row.map((_, i) => (i < row.length - 1 && rand() < 0.4 ? 8 + rand() * 12 : 0)));
+  const extras = rows.map((row) => row.map((_, i) => (i < row.length - 1 && rand() < 0.4 ? (8 + rand() * 12) * (1 - urban * 0.8) : 0)));
   const rowWidths = rows.map((row, r) => rowWidth(row) + extras[r].reduce((s, e) => s + e, 0));
   const cityWidth = Math.max(...rowWidths);
 
@@ -638,21 +645,21 @@ function computeBuildingFootprint(fileSize) {
  * `sparse` (0..1) stretches the blocks in small cities: deeper blocks (rows
  * in the middle face a courtyard) and fewer, later cross streets.
  */
-function gridMetrics(files, rand, sparse = 0) {
+function gridMetrics(files, rand, sparse = 0, urban = 0) {
   const n = files.length;
   const shape = 0.6 + rand() * 1.1; // < 1 tall and narrow, > 1 long and wide
   const cols = Math.max(1, Math.min(n, Math.ceil(Math.sqrt(n * shape))));
   // Bigger districts get spare lots, so a block or two can be a square.
   const rows = Math.max(1, Math.ceil((n >= 20 ? n * 1.08 : n) / cols));
   const largest = files.reduce((max, f) => Math.max(max, f.size || 0), 0);
-  const cell = computeBuildingFootprint(largest) + BUILDING_GAP;
+  const cell = (computeBuildingFootprint(largest) + BUILDING_GAP) * (1 - urban * 0.065);
 
   // Bands of rows: each band is one strip of blocks between two streets.
   const bands = [];
   for (let r = 0; r < rows; ) {
     const roll = rand();
-    const p1 = 0.12 * (1 - sparse);
-    const p3 = 0.12 + 0.38 * sparse;
+    const p1 = 0.12 * (1 - sparse) * (1 - urban);
+    const p3 = 0.12 + 0.38 * sparse + urban * 0.35;
     const p4 = 0.22 * sparse;
     let count = Math.min(rows - r, roll < p1 ? 1 : roll < 1 - p3 - p4 ? 2 : roll < 1 - p4 ? 3 : 4);
     // Never leave a lone row for the last band when it can join this one.
@@ -684,8 +691,8 @@ function gridMetrics(files, rand, sparse = 0) {
 
   // Cross streets: none in a narrow grid, then one every few lots (fewer in
   // a small city). Width: the lots plus room for a typical band's streets.
-  const minCols = 5 + Math.round(sparse * 4);
-  const spacing = 3.5 + sparse * 3;
+  const minCols = 5 + Math.round(sparse * 4 + urban * 3);
+  const spacing = 3.5 + sparse * 3 + urban * 3.5;
   const typicalStreets = cols >= minCols ? Math.max(1, Math.round(cols / (spacing + 2))) : 0;
   const width = cols * cell + typicalStreets * LOCAL_STREET;
 
@@ -725,14 +732,14 @@ function gridMetrics(files, rand, sparse = 0) {
 }
 
 /** Bottom-up: sizes each block to fit its loose-file grid plus child blocks. */
-function sizeBlock(block, rand, sparse) {
+function sizeBlock(block, rand, sparse, urban) {
   const items = [];
   if (block.files.length) {
-    block.grid = gridMetrics(block.files, rand, sparse);
+    block.grid = gridMetrics(block.files, rand, sparse, urban);
     items.push({ kind: 'grid', w: block.grid.w, d: block.grid.d });
   }
   for (const child of block.children) {
-    sizeBlock(child, rand, sparse);
+    sizeBlock(child, rand, sparse, urban);
     items.push({ kind: 'block', block: child, w: child.w, d: child.d });
   }
 
@@ -746,7 +753,8 @@ function sizeBlock(block, rand, sparse) {
   }
 
   const gap = BLOCK_GAPS[Math.min(block.depth - 1, BLOCK_GAPS.length - 1)];
-  const { w, d, holes, rows } = shelfPack(items, gap, block.depth === 1 ? AVENUE_SPACING : Infinity);
+  const avenueEvery = block.depth === 1 ? AVENUE_SPACING : Infinity;
+  const { w, d, holes, rows } = shelfPack(items, gap, avenueEvery, urban);
   block.items = items;
   block.holes = holes;
   block.shelf = rows;
@@ -759,10 +767,32 @@ function sizeBlock(block, rand, sparse) {
  * Packs rects into roughly square rows, tallest first. Mutates x/y on items.
  * Rows are parted by `gap`, or by an avenue every `avenueEvery` or so.
  */
-function shelfPack(items, gap, avenueEvery = Infinity) {
+function shelfPack(items, gap, avenueEvery = Infinity, urban = 0) {
+  if (urban > 0 && items.length > 2) {
+    // Try several aspect ratios using copies, then apply the winning placement.
+    // Include the original budget among the candidates.
+    const area = items.reduce((sum, it) => sum + it.w * it.d, 0);
+    let bestScore = Infinity;
+    let bestFactor = 1.15;
+    for (const factor of [0.8, 0.95, 1.15, 1.35, 1.55, 1.8]) {
+      const candidate = packShelf(items.map(it => ({ ...it })), gap, avenueEvery, factor);
+      const aspect = Math.abs(Math.log(candidate.w / candidate.d));
+      const score = candidate.w * candidate.d / area + aspect * 0.2
+        + Math.abs(factor - 1.15) * (1 - urban) * 2;
+      if (score < bestScore) {
+        bestScore = score;
+        bestFactor = factor;
+      }
+    }
+    return packShelf(items, gap, avenueEvery, bestFactor);
+  }
+  return packShelf(items, gap, avenueEvery, 1.15);
+}
+
+function packShelf(items, gap, avenueEvery, factor) {
   const totalArea = items.reduce((s, it) => s + it.w * it.d, 0);
   const maxW = Math.max(...items.map((it) => it.w));
-  const budget = Math.max(Math.sqrt(totalArea) * 1.15, maxW);
+  const budget = Math.max(Math.sqrt(totalArea) * factor, maxW);
   const maxPerRow = Math.max(1, Math.ceil(Math.sqrt(items.length)));
 
   const ordered = [...items].sort((a, b) => b.d - a.d);
@@ -949,8 +979,8 @@ function layoutGrid(files, grid, x, y, ctx) {
     const t = (computeBuildingFootprint(fileSize) - MIN_BUILDING_SIZE) / (MAX_BUILDING_SIZE - MIN_BUILDING_SIZE);
     // Wide along the street (frontages nearly touch, like a real street
     // wall), less deep, so yards open up behind.
-    const width = Math.max(roomX * Math.min(0.97, 0.7 + 0.17 * t + rand() * 0.18), 0.3);
-    const depth = Math.max(roomZ * Math.min(0.95, 0.5 + 0.3 * t + rand() * 0.25), 0.3);
+    const width = Math.max(roomX * Math.min(0.97, 0.7 + 0.17 * t + rand() * 0.18 + ctx.urban * 0.08), 0.3);
+    const depth = Math.max(roomZ * Math.min(0.95, 0.5 + 0.3 * t + rand() * 0.25 + ctx.urban * 0.14), 0.3);
     const setback = BUILDING_GAP / 2 + rand() * Math.min(0.6, (roomZ - depth) * 0.3);
     const bx = cx + cw / 2 - width / 2 + (roomX - width) * (rand() - 0.5) * 0.5;
     const by = front < 0 ? cz + setback : front > 0 ? cz + cd - setback - depth : cz + cd / 2 - depth / 2;
@@ -1009,7 +1039,7 @@ function scoreLots(cells, fileCount, ctx) {
   }
 
   // A small grid has no room for a gradient; there chance matters more.
-  const cityShare = span > 0.05 ? 0.45 * Math.min(1, span / 0.3) : 0;
+  const cityShare = span > 0.05 ? (0.45 + ctx.urban * 0.3) * Math.min(1, span / 0.3) : 0;
   for (const c of cells) {
     const city = span > 0 ? (c.pull - lo) / span : 0;
     const local = cityPull(clusters, c.mx, c.mz);

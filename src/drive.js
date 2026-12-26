@@ -59,7 +59,7 @@ export function createDrivingCourse(roads, isSolid) {
     return !isSolid(x, floor + 0.45, z);
   }
 
-  function spawnNear(x, z) {
+  function spawnNear(x, z, preferredRun = 0) {
     let best = Infinity;
     let spawn = null;
     for (const road of roads) {
@@ -72,8 +72,16 @@ export function createDrivingCourse(roads, isSolid) {
         const yaw = Math.atan2(dx, dz);
         const sx = road.x1 + along * road.dx - dz * lane;
         const sz = road.z1 + along * road.dz + dx * lane;
-        const score = (sx - x) ** 2 + (sz - z) ** 2 + 260 / road.len;
+        let score = (sx - x) ** 2 + (sz - z) ** 2 + 260 / road.len;
         if (score >= best || !canPlace(sx, sz, yaw) || !canPlace(sx + dx * 2.8, sz + dz * 2.8, yaw)) continue;
+        // In a dense city, favor a nearby street with room to pull away.
+        // Short streets and small towns still have a valid fallback spawn.
+        for (let ahead = 5; ahead <= preferredRun; ahead += 3) {
+          if (canPlace(sx + dx * ahead, sz + dz * ahead, yaw)) continue;
+          score += (preferredRun - ahead + 3) ** 2 * 5;
+          break;
+        }
+        if (score >= best) continue;
         best = score;
         spawn = { x: sx, z: sz, yaw };
       }

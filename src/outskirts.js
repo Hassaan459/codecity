@@ -32,13 +32,13 @@ const BRIDGE_DECK = 0.7; // height of the bridge's road surface
  *   reach: number
  * }}
  */
-export function planOutskirts(bounds, anchor, seed) {
+export function planOutskirts(bounds, anchor, seed, urban = 0) {
   const rand = mulberry32(hashString(`${String(seed).toLowerCase()}:outskirts`));
   const { minX, maxX, minZ, maxZ } = bounds;
   const spanX = maxX - minX;
   const spanZ = maxZ - minZ;
   const radius = Math.hypot(spanX, spanZ) / 2;
-  const reach = Math.min(320, Math.max(80, radius * 0.85)); // how far the suburbs spread
+  const reach = Math.min(320, Math.max(80, radius * 0.85)) * (1 - urban * 0.48); // how far the suburbs spread
 
   const streets = [];
   const busy = { width: DISTRICT_GAP, lamps: 15, dashes: true, kind: 'arterial' };
@@ -49,7 +49,7 @@ export function planOutskirts(bounds, anchor, seed) {
   const axis = side < 2 ? 'x' : 'z';
   const sign = side % 2 === 0 ? -1 : 1;
   const span = Math.max(spanX, spanZ);
-  const width = Math.min(120, Math.max(40, span * (0.12 + rand() * 0.1)));
+  const width = Math.min(120 - urban * 42, Math.max(40, span * (0.12 + rand() * 0.1)));
   const edge = axis === 'x' ? (sign > 0 ? maxX : minX) : sign > 0 ? maxZ : minZ;
   const near = edge + sign * (RIVER_SETBACK + rand() * 10); // the closest the near bank ever comes
 
@@ -57,7 +57,7 @@ export function planOutskirts(bounds, anchor, seed) {
   // it) and its width swells and narrows, both along smooth seeded curves.
   // How lazy or restless the meander is, and how much the width varies, are
   // themselves seeded, so no two rivers share a shape.
-  const swing = Math.min(95, width * (0.5 + rand() * 1.1));
+  const swing = Math.min(95 - urban * 32, width * (0.5 + rand() * 1.1));
   const wave = (minLen, maxLen) => ({ k: (Math.PI * 2) / (minLen + rand() * (maxLen - minLen)), p: rand() * 6.28 });
   const bends = [wave(240, 560), wave(110, 220), wave(55, 110), wave(30, 55)];
   const bendMix = [0.5, 0.28 + rand() * 0.12, 0.12 + rand() * 0.08, 0.04];
@@ -380,7 +380,7 @@ export function planOutskirts(bounds, anchor, seed) {
 
   const tryHouse = (x, z, fx, fz, roadW) => {
     // (fx, fz): unit vector from the house towards its street.
-    const apartment = rand() < 0.05 && limit(x, z) < reach * 0.35;
+    const apartment = rand() < 0.05 + urban * 0.32 && limit(x, z) < reach * (0.35 + urban * 0.15);
     const w = apartment ? 7 + rand() * 3 : 4.2 + rand() * 1.8;
     const d = apartment ? 5.5 + rand() * 2 : 3.6 + rand() * 1.3;
     const garage = apartment || rand() < 0.3 ? 0 : rand() < 0.5 ? -1 : 1;
@@ -402,7 +402,7 @@ export function planOutskirts(bounds, anchor, seed) {
       heading: Math.atan2(fx, fz), // local +z faces the street
       w,
       d,
-      h: apartment ? 4.5 + rand() * 3 : twoStorey ? 3.3 + rand() * 0.5 : 1.9 + rand() * 0.5,
+      h: apartment ? 4.5 + rand() * (3 + urban * 4) : twoStorey ? 3.3 + rand() * 0.5 : 1.9 + rand() * 0.5,
       kind: apartment ? 'apartment' : 'house',
       roof: apartment ? 'flat' : rand() < 0.3 ? 'hip' : 'gable',
       tone: rand(),
@@ -498,7 +498,45 @@ export function planOutskirts(bounds, anchor, seed) {
     trees.push({ x, z, s: 0.75 + rand() * 0.6 });
   }
 
-  return { river, bridge, streets, houses, trees, culs, reach };
+    // A low-poly landscape starts beyond the developed land. Leave the river
+  // corridor and the entire road/lot/woodland envelope level for accessibility.
+  // The hills have their own seed so changing the landscape cannot move lots.
+  let terrain = null;
+  if (urban > 0) {
+    const terrainRand = mulberry32(hashString(`${String(seed).toLowerCase()}:terrain`));
+    const margin = 680 + urban * 320;
+    const x0 = xs0 - margin, z0 = zs0 - margin;
+    const nx = Math.min(240, Math.ceil((xs1 - xs0 + margin * 2) / 30));
+    const nz = Math.min(240, Math.ceil((zs1 - zs0 + margin * 2) / 30));
+    const stepX = (xs1 - xs0 + margin * 2) / nx;
+    const stepZ = (zs1 - zs0 + margin * 2) / nz;
+    const phase = Array.from({ length: 4 }, () => terrainRand() * Math.PI * 2);
+    const smooth = (v) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
+    const elevations = [];
+    for (let j = 0; j <= nz; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const x = x0 + i * stepX, z = z0 + j * stepZ;
+        const dist = Math.max(xs0 - x, x - xs1, zs0 - z, z - zs1, 0);
+        const { t, w } = riverT(x, z);
+        const bankDistance = Math.max(-t, t - w, 0);
+        const foothill = smooth((dist - 20) / 160);
+        const waterClearance = smooth((bankDistance - 55) / 120);
+        const fade = 1 - smooth((dist - margin * 0.75) / (margin * 0.25));
+        const rolling = 0.5 + 0.19 * Math.sin(x / 145 + z / 235 + phase[0])
+          + 0.17 * Math.sin(x / 83 - z / 107 + phase[1])
+          + 0.12 * Math.sin(x / 330 + z / 125 + phase[2]);
+        const height = urban * foothill * waterClearance * fade * (22 + 150 * rolling ** 2);
+        elevations.push(height - 0.08);
+        // Cluster sparse woodland on the slopes, with the trunks seated at
+        // their mesh vertices. Existing garden trees and lots stay level.
+        if (height > 5 && trees.length < MAX_TREES + 1400 && patch(x, z) > 0.54 && terrainRand() < 0.62) {
+          trees.push({ x, z, y: height - 0.08, s: 1.3 + terrainRand() * 0.8 });
+        }
+      }
+    }
+    terrain = { x0, z0, nx, nz, stepX, stepZ, elevations };
+  }
+  return { river, bridge, streets, houses, trees, culs, reach, terrain };
 }
 
 /** Shortest distance between two segments. */
@@ -528,4 +566,92 @@ function distToSeg(px, pz, s) {
   const l2 = rx * rx + rz * rz || 1;
   const t = Math.min(1, Math.max(0, ((px - s.x1) * rx + (pz - s.z1) * rz) / l2));
   return Math.hypot(s.x1 + rx * t - px, s.z1 + rz * t - pz);
+}
+
+/** Connect large, vacant city parcels to existing streets with small residential
+ * neighbourhoods. The remaining parcel strips keep their original park use.
+ * Every new street has two existing road connections and stays inside the lot.
+ */
+export function planInfill(parks, streets, urban, seed) {
+  const rand = mulberry32(hashString(`${String(seed).toLowerCase()}:infill`));
+  const remaining = [], roads = [], houses = [], trees = [], blockers = [];
+  const existing = streets.map(([x1, z1, x2, z2, opts]) => ({ x1, z1, x2, z2, ...opts }));
+  const halfBand = 23;
+  for (const p of parks) {
+    if (!urban || p.level === 0 || p.width * p.depth < 5000 / urban || Math.min(p.width, p.depth) < 58) {
+      remaining.push(p);
+      continue;
+    }
+    // Find two streets on opposite sides of the parcel whose frontages overlap.
+    let best = null;
+    for (const alongX of [true, false]) {
+      const a0 = alongX ? p.x : p.y;
+      const a1 = a0 + (alongX ? p.width : p.depth);
+      const c0 = alongX ? p.y : p.x;
+      const c1 = c0 + (alongX ? p.depth : p.width);
+      const parallel = streets.map(([x1, z1, x2, z2, opts]) => ({
+        a: alongX ? x1 : z1,
+        end: alongX ? x2 : z2,
+        lo: Math.min(alongX ? z1 : x1, alongX ? z2 : x2),
+        hi: Math.max(alongX ? z1 : x1, alongX ? z2 : x2),
+        width: opts.width,
+      })).filter(r => Math.abs(r.a - r.end) < 0.01);
+      const left = parallel.filter(r => r.a <= a0 && a0 - r.a <= r.width / 2 + 4);
+      const right = parallel.filter(r => r.a >= a1 && r.a - a1 <= r.width / 2 + 4);
+      for (const l of left) {
+        for (const r of right) {
+          const lo = Math.max(c0 + halfBand + 6, l.lo + 8, r.lo + 8);
+          const hi = Math.min(c1 - halfBand - 6, l.hi - 8, r.hi - 8);
+          if (hi < lo) continue;
+          const count = Math.max(1, Math.min(4, Math.floor((hi - lo + 2 * halfBand) / 80)));
+          const score = (a1 - a0) * count;
+          if (!best || score > best.score) best = { alongX, a0, a1, c0, c1, l, r, lo, hi, count, score };
+        }
+      }
+    }
+    if (!best) {
+      remaining.push(p);
+      continue;
+    }
+    const { alongX, a0, a1, c0, c1, l, r, lo, hi, count } = best;
+    const point = (a, c) => alongX ? [a, c] : [c, a];
+    const parkStrip = (from, to) => {
+      if (to - from < 1) return;
+      remaining.push(alongX ? { ...p, x: a0, y: from, width: a1 - a0, depth: to - from }
+        : { ...p, x: from, y: a0, width: to - from, depth: a1 - a0 });
+    };
+    let from = c0;
+    for (let i = 0; i < count; i++) {
+      const c = count === 1 ? (lo + hi) / 2 : lo + (hi - lo) * i / (count - 1);
+      if (c - halfBand < from) continue;
+      parkStrip(from, c - halfBand);
+      from = c + halfBand;
+      const [x1, z1] = point(l.a, c), [x2, z2] = point(r.a, c);
+      roads.push({ x1, z1, x2, z2, width: 7.2, kind: 'local', lamps: 24, dashes: false, reach: 0 });
+      for (const side of [-1, 1]) {
+        for (let a = a0 + 10; a < a1 - 10; a += 12) {
+          const apartment = rand() < 0.65;
+          const w = apartment ? 7 + rand() * 1.6 : 5 + rand();
+          const d = 5 + rand() * 1.7;
+          const setback = 3.5 + rand();
+          const [x, z] = point(a, c + side * (3.6 + 1.4 + setback + d / 2));
+          const [tx, tz] = point(a, c + side * 19);
+          // A pre-existing access road can cross the parcel. Leave its frontage clear.
+          if (existing.some(r => distToSeg(x, z, r) < r.width / 2 + Math.max(w, d) / 2 + 2)) continue;
+          const lotW = w + 2.8, lotD = d + setback + 5;
+          const [lx, lz] = point(a, c + side * (5 + lotD / 2));
+          const width = alongX ? lotW : lotD;
+          const depth = alongX ? lotD : lotW;
+          blockers.push({ x: lx - width / 2, y: lz - depth / 2, width, depth });
+          houses.push({ x, z, w, d, setback, heading: alongX ? (side < 0 ? 0 : Math.PI) : -side * Math.PI / 2,
+            h: apartment ? 5 + rand() * 4 : 3.2 + rand(), kind: apartment ? 'apartment' : 'house',
+            roof: apartment ? 'flat' : 'gable', tone: rand(), roofTone: rand(), garage: 0,
+            lotW, lotD, fence: !apartment, pool: false, car: rand() < 0.4, lit: rand(), seed: rand() });
+          if (rand() < 0.8) trees.push({ x: tx, z: tz, s: 0.8 + rand() * 0.35 });
+        }
+      }
+    }
+    parkStrip(from, c1);
+  }
+  return { parks: remaining, streets: roads, houses, trees, blockers };
 }
