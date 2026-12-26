@@ -8,7 +8,7 @@
 //
 // Plain data: scene.js reads each car's pose and draws it.
 
-import { laneOffsets, roadJunctions, roadElevation } from './road-profile.js';
+import { laneOffsets, roadJunctions, roadElevation, carriageWidth, junctionContains } from './road-profile.js';
 
 const STOP_GAP = 1.6; // bumper-to-bumper gap when queueing
 const ACCEL = 7;
@@ -89,7 +89,13 @@ export function createTraffic(graph, signals, rand, { count, types }) {
   // How far from a node's centre a car leaves the straight and starts its
   // turn: about half the widest road meeting there.
   const junctions = roadJunctions(edges);
-  const clearAt = (edge, node) => junctions.clearance(edges[edge], node);
+  const clearAt = (edge, node) => {
+    const e = edges[edge];
+    const clearance = junctions.clearance(e, node);
+    // Leave room for a turnaround before a flat terminal.
+    return nodes[node].edges.length === 1 && !junctions.polygons.has(node)
+      ? Math.min(Math.max(3.2, clearance), e.len * 0.45) : clearance;
+  };
   const lanesOf = edges.map(e => laneOffsets(e));
   const laneOffset = (edgeIndex, lane, direction) => {
     const offs = laneOffsets(edges[edgeIndex], direction);
@@ -246,9 +252,31 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     } else if (ux * vx + uz * vz > 0) {
       c = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2];
     } else {
-      // U-turn at a dead end: swing out past the end and back.
-      const reach = clIn + offIn + 2;
+      // Turn around inside the turning head or before a flat terminal.
+      const reach = junctions.polygons.has(node) ? Math.min(4, clIn + 1) : -0.5;
       c = [n.x + ux * reach, n.z + uz * reach];
+    }
+    // Acute or unequal-width approaches can put the tangent intersection
+    // outside the paved junction. Move its control point toward the centre
+    // until the curve stays on the incoming road, junction or outgoing road.
+    const onRoad = (road, x, z) => {
+      const dx = x - road.x1, dz = z - road.z1;
+      const along = dx * road.dx + dz * road.dz;
+      return along >= junctions.trim(road,road.a)-0.0001 && along <= road.len-junctions.trim(road,road.b)+0.0001 &&
+        Math.abs(-dx * road.dz + dz * road.dx) <= carriageWidth(road) / 2 - 0.2;
+    };
+    const fits = control => {
+      for (let k = 1; k < 24; k++) {
+        const t = k / 24, a = 1 - t;
+        const x = a*a*p0[0] + 2*a*t*control[0] + t*t*p1[0];
+        const z = a*a*p0[1] + 2*a*t*control[1] + t*t*p1[1];
+        if (!onRoad(e,x,z) && !onRoad(o,x,z) &&
+            !junctionContains(junctions.polygons.get(node),x,z)) return false;
+      }
+      return true;
+    };
+    for (let k = 0; k < 8 && !fits(c); k++) {
+      c = [(c[0] + n.x) / 2, (c[1] + n.z) / 2];
     }
     const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     const len = (Math.hypot(c[0] - p0[0], c[1] - p0[1]) + Math.hypot(p1[0] - c[0], p1[1] - c[1]) + chord) / 2;

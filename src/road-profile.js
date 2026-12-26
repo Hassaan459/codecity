@@ -47,6 +47,34 @@ export function roadSamples(edge, from = 0, to = edge.len) {
   return [from, ...samples.sort((a,b) => a-b), to];
 }
 
+// The rendered outline is clockwise. Include a small curb tolerance for
+// vehicle collision and ensure adjacent asphalt cuts share their boundary.
+export function junctionContains(points, x, z, shoulder = 0) {
+  if (!points) return false;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i], b = points[(i+1)%points.length];
+    const dx = b[0]-a[0], dz = b[1]-a[1];
+    if (dx*(z-a[1])-dz*(x-a[0]) > (shoulder+0.0001)*Math.hypot(dx,dz)) return false;
+  }
+  return true;
+}
+
+// A junction must include each entire approach cut. Sorting the corners by
+// angle alone can interleave short and wide approaches, leaving small notches.
+function junctionOutline(corners) {
+  const points = [...corners].sort((a,b) => a[0]-b[0] || a[1]-b[1]);
+  const cross = (a,b,c) => (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+  const half = ordered => {
+    const hull = [];
+    for (const point of ordered) {
+      while (hull.length >= 2 && cross(hull[hull.length-2],hull[hull.length-1],point) <= 0.000001) hull.pop();
+      hull.push(point);
+    }
+    return hull.slice(0,-1);
+  };
+  return [...half(points), ...half(points.reverse())].reverse();
+}
+
 // The same approach cuts and junction polygons feed the renderer and driver.
 // An ordinary end is flat; a residential cul-de-sac has a rounded turning head.
 export function roadJunctions(edges) {
@@ -83,8 +111,7 @@ export function roadJunctions(edges) {
       }
     }
     if (corners.length) {
-      corners.sort((a,b) => Math.atan2(b[1]-n.z,b[0]-n.x)-Math.atan2(a[1]-n.z,a[0]-n.x));
-      polygons.set(id, corners);
+      polygons.set(id, junctionOutline(corners));
     }
   }
   const trim = (edge, node) => trims.get(edge)?.[edge.a === node ? 0 : 1] ?? 0;

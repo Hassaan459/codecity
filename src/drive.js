@@ -1,4 +1,4 @@
-import { carriageWidth, roadElevation, roadJunctions, laneOffsets } from './road-profile.js';
+import { carriageWidth, roadElevation, roadJunctions, junctionContains, laneOffsets } from './road-profile.js';
 // Player car simulation. World distances are in scene units.
 const STEP = 1 / 120;
 const CELL_SIZE = 24;
@@ -40,14 +40,9 @@ export function createDrivingCourse(roads, isSolid) {
       if (along >= junctions.trim(road,road.a)-0.0001 && along <= road.len-junctions.trim(road,road.b)+0.0001 && Math.abs(across)<=reach)
         altitude = Math.max(altitude ?? ROAD_HEIGHT,roadElevation(road,along));
       for (const id of [road.a,road.b]) {
-        const poly = junctions.polygons.get(id);
-        if (!poly) continue;
-        let inside=true;
-        for (let i=0;i<poly.length;i++) {
-          const a=poly[i], b=poly[(i+1)%poly.length];
-          if ((b[0]-a[0])*(z-a[1])-(b[1]-a[1])*(x-a[0]) > (Math.min(shoulder,0.35)+0.0001)*Math.hypot(b[0]-a[0],b[1]-a[1])) { inside=false; break; }
+        if (junctionContains(junctions.polygons.get(id), x, z, Math.min(shoulder, 0.35))) {
+          altitude = Math.max(altitude ?? ROAD_HEIGHT, ROAD_HEIGHT);
         }
-        if (inside) altitude=Math.max(altitude ?? ROAD_HEIGHT,ROAD_HEIGHT);
       }
     }
     return altitude;
