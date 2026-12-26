@@ -1,4 +1,5 @@
 import { mulberry32, hashString } from './utils.js';
+import { LOCAL_ROAD } from './road-profile.js';
 
 function distToSeg(px, pz, s) {
   const rx = s.x2 - s.x1;
@@ -67,7 +68,7 @@ export function planInfill(parks, streets, urban, seed) {
       parkStrip(from, c - halfBand);
       from = c + halfBand;
       const [x1, z1] = point(l.a, c), [x2, z2] = point(r.a, c);
-      roads.push({ x1, z1, x2, z2, width: 7.2, kind: 'local', lamps: 24, dashes: false, reach: 0 });
+      roads.push({ x1, z1, x2, z2, ...LOCAL_ROAD, lamps: 24, reach: 0 });
       for (const side of [-1, 1]) {
         for (let a = a0 + 10; a < a1 - 10; a += 12) {
           const apartment = rand() < 0.65;

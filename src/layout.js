@@ -22,6 +22,7 @@
 import { getLanguage, mulberry32, hashString } from './utils.js';
 import { planArchitecture } from './architecture.js';
 import { refineUrbanBuildings } from './urban-buildings.js';
+import { LOCAL_ROAD, AVENUE_ROAD, ARTERIAL_ROAD, ringRoad } from './road-profile.js';
 
 // --- Tunable constants -------------------------------------------------------
 
@@ -45,23 +46,22 @@ export const BUILDING_GAP = 0.5;
 //   arterial  ring road and the main cross-town roads: two lanes each way,
 //             double centre line, traffic lights where they meet main roads
 //   avenue    between districts and now and then inside one: a lane each
-//             way, dashed centre line, parking both sides
+//             way, dashed centre line, one parking lane
 //   local     inside neighbourhoods: narrow, unmarked, no curbside parking
-const LOCAL_STREET = 7.2;
-const AVENUE_WIDTH = 11;
-export const ARTERIAL_WIDTH = 15.5;
-const LOCAL_OPTS = { width: LOCAL_STREET, lamps: 22, dashes: false, kind: 'local' };
-const AVENUE_OPTS = { width: AVENUE_WIDTH, lamps: 15, dashes: true, kind: 'avenue' };
-const ARTERIAL_OPTS = { width: ARTERIAL_WIDTH, lamps: 14, dashes: true, kind: 'arterial' };
+const LOCAL_STREET = LOCAL_ROAD.width;
+const AVENUE_WIDTH = AVENUE_ROAD.width;
+export const ARTERIAL_WIDTH = ARTERIAL_ROAD.width;
+const LOCAL_OPTS = LOCAL_ROAD;
+const AVENUE_OPTS = AVENUE_ROAD;
+const ARTERIAL_OPTS = ARTERIAL_ROAD;
 
-// The ring road round the city is an arterial; outskirts.js and scene.js
-// measure from it.
+// Maximum district gap; the perimeter road has its own size-dependent profile.
 export const DISTRICT_GAP = ARTERIAL_WIDTH;
 // Districts side by side or stacked in a column are parted by avenues; rows
 // of districts by avenues, or by arterials where the city is big enough.
 const COLUMN_GAP = AVENUE_WIDTH;
 // Cross-town arterials keep at least this far from each other and the ring.
-const ARTERIAL_SPACING = 150;
+const ARTERIAL_SPACING = 220;
 
 // Street width between neighbourhoods, by nesting level. In a district's
 // top level, a street between two rows of neighbourhoods is an avenue
@@ -69,7 +69,7 @@ const ARTERIAL_SPACING = 150;
 // district big enough to be a town of its own, an arterial now and then.
 const BLOCK_GAPS = [LOCAL_STREET, LOCAL_STREET];
 const AVENUE_SPACING = 100;
-const INNER_ARTERIAL_SPACING = 260;
+const INNER_ARTERIAL_SPACING = 360;
 const MAX_BLOCK_DEPTH = 2;
 // Smaller subfolders merge into their parent block (more of them merge in a
 // small city, so it isn't chopped up by streets).
@@ -166,7 +166,7 @@ export function computeLayout(treeData, { seed = 'codecity' } = {}) {
     });
   });
 
-  const { parks, streets } = planStreetsAndParks(rows, cityWidth, cityDepth);
+  const { parks, streets } = planStreetsAndParks(rows, cityWidth, cityDepth, ringRoad(urban));
 
   const bounds = {
     minX: 0,
@@ -431,8 +431,8 @@ function orderAround(items, weightOf, frac) {
  * placed rows: the ring road and the streets between rows take each row's
  * gap (arterial or avenue); streets between columns are avenues.
  */
-function planStreetsAndParks(rows, cityWidth, cityDepth) {
-  const ring = ARTERIAL_WIDTH / 2;
+function planStreetsAndParks(rows, cityWidth, cityDepth, ringOpts) {
+  const ring = ringOpts.width / 2;
   const half = COLUMN_GAP / 2;
   const streets = [];
   const parks = [];
@@ -447,15 +447,15 @@ function planStreetsAndParks(rows, cityWidth, cityDepth) {
   const ringMaxZ = cityDepth + ring;
 
   // Ring road around the whole city.
-  add(ringMinX, ringMinZ, ringMaxX, ringMinZ, ARTERIAL_OPTS);
-  add(ringMinX, ringMaxZ, ringMaxX, ringMaxZ, ARTERIAL_OPTS);
-  add(ringMinX, ringMinZ, ringMinX, ringMaxZ, ARTERIAL_OPTS);
-  add(ringMaxX, ringMinZ, ringMaxX, ringMaxZ, ARTERIAL_OPTS);
+  add(ringMinX, ringMinZ, ringMaxX, ringMinZ, ringOpts);
+  add(ringMinX, ringMaxZ, ringMaxX, ringMaxZ, ringOpts);
+  add(ringMinX, ringMinZ, ringMinX, ringMaxZ, ringOpts);
+  add(ringMaxX, ringMinZ, ringMaxX, ringMaxZ, ringOpts);
 
   const path = 2.5;
   rows.forEach((row, r) => {
-    const top = row.top - (r > 0 ? rows[r - 1].gapAfter : ARTERIAL_WIDTH) / 2;
-    const bottom = row.bottom + row.gapAfter / 2;
+    const top = row.top - (r > 0 ? rows[r - 1].gapAfter : ringOpts.width) / 2;
+    const bottom = row.bottom + (r < rows.length - 1 ? row.gapAfter : ringOpts.width) / 2;
     if (r < rows.length - 1) add(ringMinX, bottom, ringMaxX, bottom, optsFor(row.gapAfter));
 
     row.columns.forEach((col, c) => {

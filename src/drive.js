@@ -1,3 +1,4 @@
+import { carriageWidth, roadElevation, roadJunctions, laneOffsets } from './road-profile.js';
 // Player car simulation. World distances are in scene units.
 const STEP = 1 / 120;
 const CELL_SIZE = 24;
@@ -12,8 +13,9 @@ const key = (x, z) => `${Math.floor(x / CELL_SIZE)},${Math.floor(z / CELL_SIZE)}
 
 export function createDrivingCourse(roads, isSolid) {
   const grid = new Map();
+  const junctions = roadJunctions(roads);
   for (const road of roads) {
-    const margin = road.width / 2 + 1;
+    const margin = Math.max(road.width / 2 + 1, junctions.nodes.get(road.a).width/2+5, junctions.nodes.get(road.b).width/2+5);
     const xMin = Math.floor((Math.min(road.x1, road.x2) - margin) / CELL_SIZE);
     const xMax = Math.floor((Math.max(road.x1, road.x2) + margin) / CELL_SIZE);
     const zMin = Math.floor((Math.min(road.z1, road.z2) - margin) / CELL_SIZE);
@@ -32,13 +34,21 @@ export function createDrivingCourse(roads, isSolid) {
     if (!candidates) return null;
     let altitude = null;
     for (const road of candidates) {
-      const along = clamp((x - road.x1) * road.dx + (z - road.z1) * road.dz, 0, road.len);
-      const reach = road.width / 2 + (road.elev ? 0 : shoulder);
-      const dx = x - road.x1 - road.dx * along;
-      const dz = z - road.z1 - road.dz * along;
-      if (dx * dx + dz * dz > reach * reach) continue;
-      const ramp = Math.min(1, Math.min(along, road.len - along) / 6);
-      altitude = Math.max(altitude ?? ROAD_HEIGHT, (road.elev || 0) * ramp);
+      const along = (x-road.x1)*road.dx+(z-road.z1)*road.dz;
+      const across = -(x-road.x1)*road.dz+(z-road.z1)*road.dx;
+      const reach = carriageWidth(road)/2 + (road.profile ? 0 : Math.min(shoulder,0.35));
+      if (along >= junctions.trim(road,road.a)-0.0001 && along <= road.len-junctions.trim(road,road.b)+0.0001 && Math.abs(across)<=reach)
+        altitude = Math.max(altitude ?? ROAD_HEIGHT,roadElevation(road,along));
+      for (const id of [road.a,road.b]) {
+        const poly = junctions.polygons.get(id);
+        if (!poly) continue;
+        let inside=true;
+        for (let i=0;i<poly.length;i++) {
+          const a=poly[i], b=poly[(i+1)%poly.length];
+          if ((b[0]-a[0])*(z-a[1])-(b[1]-a[1])*(x-a[0]) > (Math.min(shoulder,0.35)+0.0001)*Math.hypot(b[0]-a[0],b[1]-a[1])) { inside=false; break; }
+        }
+        if (inside) altitude=Math.max(altitude ?? ROAD_HEIGHT,ROAD_HEIGHT);
+      }
     }
     return altitude;
   }
@@ -66,8 +76,8 @@ export function createDrivingCourse(roads, isSolid) {
       if (road.elev || road.width < 3 || road.len < 5) continue;
       const margin = Math.min(5, road.len / 2);
       const along = clamp((x - road.x1) * road.dx + (z - road.z1) * road.dz, margin, road.len - margin);
-      const lane = road.width * 0.19;
       for (const direction of [1, -1]) {
+        const lane=laneOffsets(road,direction)[0];
         const dx = road.dx * direction, dz = road.dz * direction;
         const yaw = Math.atan2(dx, dz);
         const sx = road.x1 + along * road.dx - dz * lane;
@@ -176,6 +186,9 @@ export function createDriver(course, spawn) {
     pose.z = previous.z + (z - previous.z) * blend;
     pose.yaw = previous.yaw + yawDelta * blend;
     pose.y = course.surface(pose.x, pose.z, 0.72) ?? ROAD_HEIGHT;
+    const front = course.surface(pose.x + Math.sin(pose.yaw)*1.3, pose.z + Math.cos(pose.yaw)*1.3, 0.35) ?? pose.y;
+    const rear = course.surface(pose.x - Math.sin(pose.yaw)*1.3, pose.z - Math.cos(pose.yaw)*1.3, 0.35) ?? pose.y;
+    pose.pitch = -Math.atan2(front-rear,2.6);
     pose.speed = Math.hypot(vx, vz);
     pose.reversing = vx * Math.sin(yaw) + vz * Math.cos(yaw) < -0.2;
     pose.wheel = previous.wheel + (wheel - previous.wheel) * blend;

@@ -100,7 +100,7 @@ export function createPlayerCar() {
     root,
     update(pose, braking) {
       root.position.set(pose.x, pose.y, pose.z);
-      root.rotation.y = pose.yaw;
+      root.rotation.set(pose.pitch || 0, pose.yaw, 0, 'YXZ');
       tail.emissiveIntensity = braking ? 1.7 : 0.4;
       for (const { pivot, wheel, front } of wheels) {
         if (front) pivot.rotation.y = pose.steer;

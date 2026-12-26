@@ -9,14 +9,11 @@
  * DISTRICT_GAP / 2 outside them.
  */
 
-import { DISTRICT_GAP } from './layout.js';
+import { ringRoad, COLLECTOR_ROAD, RESIDENTIAL_ROAD, BRIDGE_ROAD, ROAD_LEVEL } from './road-profile.js';
 import { mulberry32, hashString } from './utils.js';
 
-const HALF = DISTRICT_GAP / 2;
-const RIVER_SETBACK = DISTRICT_GAP + 4; // from the plots' edge to the near bank
+const RIVER_SETBACK = 19.5; // from the plots' edge to the near bank
 const MAX_TREES = 6000;
-const BRIDGE_WIDTH = 9.2;
-const BRIDGE_DECK = 0.7; // height of the bridge's road surface
 
 /**
  * @returns {{
@@ -41,7 +38,8 @@ export function planOutskirts(bounds, anchor, seed, urban = 0) {
   const reach = Math.min(320, Math.max(80, radius * 0.85)) * (1 - urban * 0.48); // how far the suburbs spread
 
   const streets = [];
-  const busy = { width: DISTRICT_GAP, lamps: 15, dashes: true, kind: 'arterial' };
+  const busy = ringRoad(urban);
+  const HALF = busy.width / 2;
 
   // --- River -------------------------------------------------------------------
   // On one side of the city; that side is picked per repo.
@@ -127,24 +125,49 @@ export function planOutskirts(bounds, anchor, seed, urban = 0) {
   const cityAlongMin = axis === 'x' ? minZ : minX;
   const cityAlongMax = axis === 'x' ? maxZ : maxX;
   const downtownAlong = axis === 'x' ? anchor.z : anchor.x;
-  const bridgeAt = Math.min(cityAlongMax - 6, Math.max(cityAlongMin + 6, downtownAlong));
-  const deckOpts = { ...busy, width: BRIDGE_WIDTH, elev: BRIDGE_DECK };
-  const bridgeNear = nearAt(bridgeAt);
-  const bridgeFar = farAt(bridgeAt);
-  seg(bridgeAt, ringLine, bridgeAt, farRoad, deckOpts);
-  const [bx1, bz1] = pt(bridgeAt, Math.min(ringLine, farRoad));
-  const [bx2, bz2] = pt(bridgeAt, Math.max(ringLine, farRoad));
-  const bridge = {
-    x1: bx1,
-    z1: bz1,
-    x2: bx2,
-    z2: bz2,
-    width: BRIDGE_WIDTH,
-    deck: BRIDGE_DECK,
-    waterFrom: Math.min(bridgeNear, bridgeFar),
-    waterTo: Math.max(bridgeNear, bridgeFar),
+  // A crossing follows its actual banks across the whole deck width. Choose a
+  // nearby site with room for ramps and a normal at-grade junction at each end.
+  const margin = Math.min((cityAlongMax - cityAlongMin) / 2, busy.width + 5);
+  const preferred = Math.min(cityAlongMax - margin, Math.max(cityAlongMin + margin, downtownAlong));
+  const routeStart = Math.min(ringLine, farRoad), routeEnd = Math.max(ringLine, farRoad);
+  const length = routeEnd - routeStart;
+  const bankEnvelope = a => {
+    const near = [], far = [];
+    for (let j = 0; j <= 6; j++) {
+      const at = a + (j / 6 - 0.5) * BRIDGE_ROAD.width;
+      near.push(nearAt(at)); far.push(farAt(at));
+    }
+    return { lo: Math.min(...near, ...far), hi: Math.max(...near, ...far) };
   };
-
+  let bridgeAt = preferred, bestScore = -Infinity, banks;
+  for (const offset of [0, -12, 12, -24, 24, -36, 36]) {
+    const a = Math.min(cityAlongMax - margin, Math.max(cityAlongMin + margin, preferred + offset));
+    const candidate = bankEnvelope(a);
+    const room = Math.min(candidate.lo - routeStart, routeEnd - candidate.hi) - HALF - 2;
+    const score = Math.min(room, 18) - Math.abs(a - preferred) * 0.15 - (candidate.hi - candidate.lo) * 0.015;
+    if (score > bestScore) { bestScore = score; bridgeAt = a; banks = candidate; }
+  }
+  const deckStart = banks.lo - routeStart - 1.5;
+  const deckEnd = banks.hi - routeStart + 1.5;
+  const available = Math.max(1, Math.min(deckStart - HALF - 1.5, length - HALF - 1.5 - deckEnd));
+  const rise = Math.min(1.45, available * 0.09);
+  const deck = ROAD_LEVEL + rise;
+  const ramp = Math.min(available, 1.5 * rise / 0.12);
+  const riseStart = deckStart - ramp, fallEnd = deckEnd + ramp;
+  const [bx1, bz1] = pt(bridgeAt, routeStart);
+  const [bx2, bz2] = pt(bridgeAt, routeEnd);
+  const profile = { x: bx1, z: bz1, dx: (bx2 - bx1) / length, dz: (bz2 - bz1) / length, points: [[0, ROAD_LEVEL], [riseStart, ROAD_LEVEL]] };
+  const smooth = t => t * t * (3 - 2 * t);
+  // The mesh and both vehicle systems interpolate these same ramp vertices.
+  const steps = Math.max(4, Math.ceil(ramp / 1.5));
+  for (let j = 1; j <= steps; j++) profile.points.push([riseStart + ramp * j / steps, ROAD_LEVEL + rise * smooth(j / steps)]);
+  profile.points.push([deckEnd, deck]);
+  for (let j = 1; j <= steps; j++) profile.points.push([deckEnd + ramp * j / steps, deck - rise * smooth(j / steps)]);
+  profile.points.push([length, ROAD_LEVEL]);
+  const bridgeStreet = { x1: bx1, z1: bz1, x2: bx2, z2: bz2, ...BRIDGE_ROAD, elev: deck, profile };
+  streets.push(bridgeStreet);
+  const bridge = { ...bridgeStreet, len: length, dx: profile.dx, dz: profile.dz, deck,
+    waterFrom: banks.lo, waterTo: banks.hi, riseStart, deckStart, deckEnd, fallEnd };
   // Far bank: a lit road along the water.
   seg(alongMin, farRoad, alongMax, farRoad, busy);
 
@@ -177,9 +200,11 @@ export function planOutskirts(bounds, anchor, seed, urban = 0) {
   ];
   ringPts.forEach((p, i) => {
     const q = ringPts[(i + 1) % 4];
-    roads.push({ x1: p[0], z1: p[1], x2: q[0], z2: q[1], width: DISTRICT_GAP, ring: true });
+    roads.push({ x1: p[0], z1: p[1], x2: q[0], z2: q[1], width: busy.width, ring: true });
   });
   roads.push({ ...streets[streets.length - 1], ring: true });
+  // The approaches are occupied by the crossing, including the at-grade portions.
+  roads.push(bridgeStreet);
 
   // A road piece is buildable if it stays dry, clear of the city, and at
   // least `gap` from every other road except the one it grows from.
@@ -201,8 +226,8 @@ export function planOutskirts(bounds, anchor, seed, urban = 0) {
   };
   let chains = 0;
 
-  const collector = { width: 8.8, lamps: 26, dashes: true, kind: 'collector', reach: 0 };
-  const local = { width: 6.4, lamps: 34, dashes: false, kind: 'local', reach: 0 };
+  const collector = COLLECTOR_ROAD;
+  const local = RESIDENTIAL_ROAD;
   const culs = []; // cul-de-sac ends {x, z, ux, uz}
 
   /** Grows a winding road from (x, z) heading `dir`, in straight pieces. */

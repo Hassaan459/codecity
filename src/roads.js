@@ -9,6 +9,7 @@
 // limit), making a proper T-junction instead of a dead end; never across a
 // park or parking lot, though: there the street ends at the lot.
 
+export { laneOffsets } from './road-profile.js';
 const EPS = 0.05;
 const CELL = 48;
 
@@ -171,7 +172,7 @@ export function buildRoadGraph(input, { blockers = [], connectedOnly = false } =
         // Two streets on the same stretch: it is the wider one.
         const e = edges[existing];
         if (s.width > e.width) {
-          Object.assign(e, { width: s.width, kind: s.kind, dashes: s.dashes ?? true, lamps: s.lamps ?? 15, lanes: lanesFor(s.width) });
+          Object.assign(e, { width: s.width, kind: s.kind, dashes: s.dashes ?? true, lamps: s.lamps ?? 15, lanes: s.lanes ?? lanesFor(s.width), sidewalk: s.sidewalk ?? 0, outsideWalk: s.outsideWalk ?? 0, parking: s.parking ?? 0, ring: s.ring ?? false });
         }
         continue;
       }
@@ -195,7 +196,12 @@ export function buildRoadGraph(input, { blockers = [], connectedOnly = false } =
         dashes: s.dashes ?? true,
         lamps: s.lamps ?? 15,
         cars: s.cars ?? true,
-        lanes: lanesFor(s.width),
+        lanes: s.lanes ?? lanesFor(s.width),
+        sidewalk: s.sidewalk ?? 0,
+        outsideWalk: s.outsideWalk ?? 0,
+        parking: s.parking ?? 0,
+        ring: s.ring ?? false,
+        profile: s.profile,
       });
     }
   });
@@ -249,16 +255,6 @@ export function buildRoadGraph(input, { blockers = [], connectedOnly = false } =
 // Roads this wide or wider carry two lanes each way.
 const TWO_LANE_WIDTH = 14.5;
 const lanesFor = (width) => (width >= TWO_LANE_WIDTH ? 2 : 1);
-
-/**
- * Distances from the centre line to the middle of each lane on one side of
- * an edge, inner lane first. Traffic drives on them and scene.js paints the
- * lines between them, so both agree.
- */
-export function laneOffsets(edge) {
-  if (edge.lanes === 2) return [edge.width * 0.104, edge.width * 0.285];
-  return [Math.min(1.65, Math.max(1.12, edge.width * 0.145))];
-}
 
 /** Whether the segment a-b passes through lot b (shrunk a little). */
 function crossesLot(ax, az, bx, bz, lot) {

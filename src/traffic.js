@@ -8,7 +8,7 @@
 //
 // Plain data: scene.js reads each car's pose and draws it.
 
-import { laneOffsets } from './roads.js';
+import { laneOffsets, roadJunctions, roadElevation } from './road-profile.js';
 
 const STOP_GAP = 1.6; // bumper-to-bumper gap when queueing
 const ACCEL = 7;
@@ -88,10 +88,11 @@ export function createTraffic(graph, signals, rand, { count, types }) {
 
   // How far from a node's centre a car leaves the straight and starts its
   // turn: about half the widest road meeting there.
-  const clearAt = (edge, node) => Math.min(nodes[node].width * 0.5 + 0.6, edges[edge].len * 0.45);
-  const lanesOf = edges.map(laneOffsets);
-  const laneOffset = (edgeIndex, lane) => {
-    const offs = lanesOf[edgeIndex];
+  const junctions = roadJunctions(edges);
+  const clearAt = (edge, node) => junctions.clearance(edges[edge], node);
+  const lanesOf = edges.map(e => laneOffsets(e));
+  const laneOffset = (edgeIndex, lane, direction) => {
+    const offs = laneOffsets(edges[edgeIndex], direction);
     return offs[Math.min(lane, offs.length - 1)];
   };
 
@@ -129,7 +130,7 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     const s0 = clearAt(edge, from);
     const s1 = e.len - clearAt(edge, to);
     const type = pickType();
-    const cruise = (e.kind === 'local' ? 9 : 13) + rand() * 4;
+    const cruise = (e.kind === 'residential' ? 6 : e.kind === 'local' ? 9 : e.kind === 'collector' ? 11 : 13) + rand() * 4;
     const lane = Math.floor(rand() * lanesOf[edge].length);
     const length = types[type].length;
     const room = s1 - s0 - length - STOP_LINE;
@@ -171,18 +172,21 @@ export function createTraffic(graph, signals, rand, { count, types }) {
       const tz = 2 * a * (c[1] - p0[1]) + 2 * u * (p1[1] - c[1]);
       if (tx * tx + tz * tz > 1e-8) car.heading = Math.atan2(-tz, tx);
       car.y = ROAD_Y;
+      car.pitch = 0;
       return;
     }
     const e = edges[car.edge];
     const [ux, uz] = dirOf(e, car.dir);
-    const off = laneOffset(car.edge, car.lane);
+    const off = laneOffset(car.edge, car.lane, car.dir);
     const bx = car.dir > 0 ? e.x1 : e.x2;
     const bz = car.dir > 0 ? e.z1 : e.z2;
     car.x = bx + ux * car.s - uz * off;
     car.z = bz + uz * car.s + ux * off;
     car.heading = Math.atan2(-uz, ux);
     // Bridges: climb onto the deck from either end.
-    car.y = e.elev ? Math.max(ROAD_Y, e.elev * Math.min(1, Math.min(car.s, e.len - car.s) / 6)) : ROAD_Y;
+    const along = car.dir > 0 ? car.s : e.len - car.s;
+    car.y = roadElevation(e, along);
+    car.pitch = Math.atan2(roadElevation(e, along + 1.3*car.dir) - roadElevation(e, along - 1.3*car.dir),2.6);
   }
 
   /** Picks the way on at the node ahead and builds the curve round the corner. */
@@ -227,8 +231,8 @@ export function createTraffic(graph, signals, rand, { count, types }) {
     if (outLanes === 1) nextLane = 0;
     else if (ux * vx + uz * vz > 0.7) nextLane = lanesOf[car.edge].length === 2 ? car.lane : Math.floor(rand() * 2);
     else nextLane = cross > 0 ? 1 : 0;
-    const offIn = laneOffset(car.edge, car.lane);
-    const offOut = laneOffset(next, nextLane);
+    const offIn = laneOffset(car.edge, car.lane, car.dir);
+    const offOut = laneOffset(next, nextLane, nextDir);
     const clIn = clearAt(car.edge, node);
     const clOut = clearAt(next, node);
     const p0 = [n.x - ux * clIn - uz * offIn, n.z - uz * clIn + ux * offIn];

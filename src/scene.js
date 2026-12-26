@@ -17,6 +17,7 @@ import { DISTRICT_GAP, urbanDensity } from './layout.js';
 import { FACADES, planArchitecture } from './architecture.js';
 import { planOutskirts, planInfill } from './outskirts.js';
 import { buildRoadGraph, laneOffsets } from './roads.js';
+import { ROAD_LEVEL, PLOT_SIDEWALK, ringRoad, carriageWidth, parkingWidth, travelCenter, laneWidth, roadElevation, roadSamples, roadJunctions } from './road-profile.js';
 import { createTraffic, planSignals, signalState as trafficSignal, STOP_LINE } from './traffic.js';
 import { loadCars } from './assets.js';
 import { loadRealTrees } from './trees.js';
@@ -96,7 +97,7 @@ const PARKED_MIX = [
   ['sedan', 26], ['hatchback-sports', 16], ['suv', 18], ['suv-luxury', 12], ['sedan-sports', 8], ['van', 10], ['taxi', 3], ['delivery', 3],
 ];
 const MAX_PEOPLE = 2600;
-const SIDEWALK = 1.25; // pavement round each city block, kerb included
+const SIDEWALK = PLOT_SIDEWALK - 0.02; // pavement round each city block, kerb included
 const MAX_TREES = 14000;
 const KERB_WIDTH = 0.28; // pale kerbstone edge round each pavement
 const WATER_LEVEL = 0.3; // well above the ground plane that runs under the river
@@ -609,7 +610,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
   });
   const carGlassMaterial = new THREE.MeshStandardMaterial({ color: '#1c2638', roughness: 0.12, metalness: 0.7, envMap: nightEnv });
   // Wet night asphalt: photo texture, damp sheen, mirror-like puddles.
-  const wetRoad = { scale: 3.2, wet: 1, envMap: nightEnv, key: 'road' };
+  const wetRoad = { scale: 2.4, wet: 1, bump: 0.7, envMap: nightEnv, key: 'road' };
   const asphaltMaterial = texturize(new THREE.MeshStandardMaterial({ color: '#8b91a0', roughness: 0.9 }), groundTextures.asphalt, wetRoad);
   const roadMaterial = texturize(
     new THREE.MeshStandardMaterial({ color: '#8b91a0', roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }),
@@ -711,6 +712,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
 
   const clock = new THREE.Clock();
   const tmpMatrix = new THREE.Matrix4();
+  const trafficPitch = new THREE.Matrix4();
   const tmpColor = new THREE.Color();
   const tmpVec = new THREE.Vector3();
   const tmpQuat = new THREE.Quaternion();
@@ -763,8 +765,10 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const rand = mulberry32(hashString(seed));
     const center = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2);
     const downtown = new THREE.Vector3(anchor.x, 0, anchor.z);
-    const spanX = bounds.maxX - bounds.minX + DISTRICT_GAP * 2;
-    const spanZ = bounds.maxZ - bounds.minZ + DISTRICT_GAP * 2;
+    const urban = urbanDensity(buildings.length);
+    const ringWidth = ringRoad(urban).width;
+    const spanX = bounds.maxX - bounds.minX + ringWidth * 2;
+    const spanZ = bounds.maxZ - bounds.minZ + ringWidth * 2;
     const radius = Math.hypot(spanX, spanZ) / 2;
 
     // Ground: far larger than any zoom level can reach, and fog hides its edge.
@@ -778,7 +782,6 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     lateGroup.visible = false;
     cityGroup.add(lateGroup);
 
-    const urban = urbanDensity(buildings.length);
     const outskirts = planOutskirts(bounds, anchor, seed, urban);
     const infill = layout.infill ?? planInfill([...parks, ...pockets], streets, urban, seed);
     const publicParks = infill.parks.filter(p => p.level == null);
@@ -793,7 +796,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       { blockers: [...publicParks, ...(layout.roadBlocks ?? cityBlocks), ...infill.blockers], connectedOnly: true }
     );
     const signals = planSignals(roads, rand);
-    const core = { minX: bounds.minX - DISTRICT_GAP, maxX: bounds.maxX + DISTRICT_GAP, minZ: bounds.minZ - DISTRICT_GAP, maxZ: bounds.maxZ + DISTRICT_GAP };
+    const core = { minX: bounds.minX - ringWidth, maxX: bounds.maxX + ringWidth, minZ: bounds.minZ - ringWidth, maxZ: bounds.maxZ + ringWidth };
 
     const trees = createTreeBatch();
     const parked = createParkedCars();
@@ -801,9 +804,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     buildLots(publicParks, downtown, radius, rand, trees, lateGroup, parked);
     buildCourtyards(courtyards, rand, trees);
     for (const t of seamTrees) trees.add(t.x, 0, t.z, t.s, rand);
-    const { lampPoints } = buildStreets(roads, core, outskirts.culs, rand, parked, publicParks, layout.roadBlocks ?? cityBlocks);
+    const { lampPoints } = buildStreets(roads, core, rand, parked, publicParks, layout.roadBlocks ?? cityBlocks);
     fillGaps(core, cityBlocks, publicParks, roads.edges, outskirts.houses, trees, rand);
-    const riverGlints = buildRiver(outskirts, lampPoints, rand, trees);
+    const riverGlints = buildRiver(outskirts, lampPoints, rand, trees, roads);
     const lampGlints = createLightReflections(lampPoints);
     if (lampGlints) cityGroup.add(lampGlints);
     const glints = [lampGlints, riverGlints].filter(Boolean);
@@ -1395,7 +1398,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * The river along one side: water, stone embankments, reflections of the
    * lamps along the banks, and a suspension bridge across it.
    */
-  function buildRiver({ river, bridge }, lampPoints, rand, trees) {
+  function buildRiver({ river, bridge }, lampPoints, rand, trees, roads) {
     if (!river) return;
     const { axis, samples } = river;
     const at = (across, along) => (axis === 'x' ? [across, along] : [along, across]);
@@ -1478,7 +1481,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           const [x, z] = at(c + off, smp.a);
           wall.push(x, y, z);
         }
-        if (i > 0) {
+        if (i > 0 && (!bridge || Math.abs((samples[i-1].a+smp.a)/2-bridgeAlong) > bridge.width/2+step/2)) {
           const k = i * 4;
           for (let q = 0; q < 3; q++) wallIndex.push(k - 4 + q, k - 3 + q, k + q, k - 3 + q, k + 1 + q, k + q);
         }
@@ -1540,19 +1543,44 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const width = hi - lo;
     const alongCentre = axis === 'x' ? (bridge.z1 + bridge.z2) / 2 : (bridge.x1 + bridge.x2) / 2;
 
-    // Deck and railings run the whole way from the ring road to the far bank.
     const horizontal = axis === 'x';
     const bx = (bridge.x1 + bridge.x2) / 2;
     const bz = (bridge.z1 + bridge.z2) / 2;
-    const span = horizontal ? bridge.x2 - bridge.x1 : bridge.z2 - bridge.z1;
-    const deckBox = (offset, w, y, h) =>
-      horizontal
-        ? { x: bx - span / 2, z: bz + offset - w / 2, w: span, d: w, y0: y, y1: y + h }
-        : { x: bx + offset - w / 2, z: bz - span / 2, w, d: span, y0: y, y1: y + h };
-    addSlabs([deckBox(0, bridge.width, bridge.deck - 0.6, 0.58)], bridgeMaterial, { castShadow: true });
-    addSlabs([deckBox(0, bridge.width - 0.6, bridge.deck - 0.02, 0.02)], asphaltMaterial);
-    addSlabs([deckBox(bridge.width / 2 - 0.73, 0.85, bridge.deck, 0.16), deckBox(-bridge.width / 2 + 0.73, 0.85, bridge.deck, 0.16)], sidewalkMaterial);
-    addSlabs([deckBox(bridge.width / 2 - 0.15, 0.3, bridge.deck, 0.7), deckBox(-bridge.width / 2 + 0.15, 0.3, bridge.deck, 0.7)], stoneMaterial, { castShadow: true });
+    // Extrude the same piecewise-linear profile used by the road and vehicles.
+    const ribbon = (from, to, offset, width, lower, upper, material) => {
+      const positions = [], indices = [];
+      for (const t of roadSamples(bridge, from, to)) {
+        const y = roadElevation(bridge,t);
+        for (const [o,h] of [[-width/2,lower],[-width/2,upper],[width/2,upper],[width/2,lower]]) {
+          const side = offset + o;
+          positions.push(bridge.x1 + bridge.dx*t - bridge.dz*side,y+h,bridge.z1 + bridge.dz*t + bridge.dx*side);
+        }
+        const k = positions.length / 3 - 4;
+        if (k > 0) for (let j=0;j<4;j++) {
+          const next=(j+1)%4;
+          indices.push(k-4+j,k+next,k+j,k-4+j,k-4+next,k+next);
+        }
+      }
+      const last=positions.length/3-4;
+      indices.push(0,1,2,0,2,3,last,last+2,last+1,last,last+3,last+2);
+      const geo=new THREE.BufferGeometry();
+      geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      const mesh=new THREE.Mesh(geo,material);
+      mesh.castShadow=true;
+      mesh.receiveShadow=true;
+      cityGroup.add(mesh);
+    };
+    const crossing = roads.edges.find(e => e.profile === bridge.profile);
+    const junctions = roadJunctions(roads.edges);
+    const start = crossing ? junctions.clearance(crossing, crossing.a) : 4;
+    const end = crossing ? bridge.len-junctions.clearance(crossing, crossing.b) : bridge.len-4;
+    ribbon(bridge.riseStart,bridge.fallEnd,0,bridge.width,-0.48,-0.02,bridgeMaterial);
+    for (const side of [-1,1]) {
+      ribbon(start,end,side*(bridge.width/2-bridge.sidewalk/2),bridge.sidewalk,-0.02,0.16,sidewalkMaterial);
+      ribbon(bridge.riseStart+0.5,bridge.fallEnd-0.5,side*(bridge.width/2-0.12),0.24,0.16,0.7,stoneMaterial);
+    }
 
     // Inset running lights follow both rails over the water.
     const reflectors = [];
@@ -2026,118 +2054,91 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
    * and street lamps whose arms reach out over the road. Returns the lamp
    * positions.
    */
-  function buildStreets(roads, core, culs, rand, parked, lots = [], blocks = []) {
+  function buildStreets(roads, core, rand, parked, lots = [], blocks = []) {
     const { nodes, edges } = roads;
     const inCore = (x, z) => x > core.minX + 2 && x < core.maxX - 2 && z > core.minZ + 2 && z < core.maxZ - 2;
     const headingOf = (ux, uz) => Math.atan2(-uz, ux);
-    const clearAt = (e, node) => Math.min(nodes[node].width * 0.5 + 0.6, e.len * 0.45);
+    const junctions = roadJunctions(edges);
+    const clearAt = junctions.clearance;
 
-    // Surfaces: one merged mesh for strips, junction patches and pavements.
-    const surface = [];
-    const roadUV = [];
-    const junctionEnds = nodes.map(() => []);
-    const walks = [];
-    const pavements = [];
-    const quad = (list, ax, az, bx, bz, half, y) => {
-      const nx = -(bz - az);
-      const nz = bx - ax;
+    // All asphalt stops at the shared approach cut. Junction polygons and the
+    // vehicle collision course use these very same vertices.
+    const surface = [], roadUV = [], walks = [], pavements = [], kerbs = [];
+    const quad = (list, ax, az, bx, bz, half, y, yEnd = y) => {
+      const nx = -(bz - az), nz = bx - ax;
       const l = Math.hypot(nx, nz) || 1;
-      const ox = (nx / l) * half;
-      const oz = (nz / l) * half;
-      list.push(ax - ox, y, az - oz, bx + ox, y, bz + oz, bx - ox, y, bz - oz, ax - ox, y, az - oz, ax + ox, y, az + oz, bx + ox, y, bz + oz);
+      const ox = nx / l * half, oz = nz / l * half;
+      list.push(ax - ox, y, az - oz, bx + ox, yEnd, bz + oz, bx - ox, yEnd, bz - oz,
+        ax - ox, y, az - oz, ax + ox, y, az + oz, bx + ox, yEnd, bz + oz);
     };
-    const disc = (list, cx, cz, r, y, segs = 18) => {
-      for (let i = 0; i < segs; i++) {
-        const a0 = (i / segs) * Math.PI * 2;
-        const a1 = ((i + 1) / segs) * Math.PI * 2;
-        list.push(cx, y, cz, cx + Math.cos(a1) * r, y, cz + Math.sin(a1) * r, cx + Math.cos(a0) * r, y, cz + Math.sin(a0) * r);
+    const roadStrip = (list, e, start, end, off, half, lift = 0) => {
+      if (end - start < 0.001) return;
+      const samples = roadSamples(e, start, end);
+      for (let i = 1; i < samples.length; i++) {
+        const a = samples[i - 1], b = samples[i];
+        const ax = e.x1 + e.dx * a - e.dz * off, az = e.z1 + e.dz * a + e.dx * off;
+        const bx = e.x1 + e.dx * b - e.dz * off, bz = e.z1 + e.dz * b + e.dx * off;
+        quad(list, ax, az, bx, bz, half, roadElevation(e,a) + lift, roadElevation(e,b) + lift);
+        if (list === surface) roadUV.push(-1,a/e.len,1,b/e.len,-1,b/e.len,-1,a/e.len,1,a/e.len,1,b/e.len);
       }
     };
     for (const e of edges) {
-      if (e.elev) continue;
-      const mx = (e.x1 + e.x2) / 2;
-      const mz = (e.z1 + e.z2) / 2;
-      const junctionTrim = node => nodes[node].edges.length > 1
-        ? Math.min(nodes[node].width * 0.5, e.len * 0.45) : 0;
-      const ca = junctionTrim(e.a);
-      const cb = junctionTrim(e.b);
-      const ax = e.x1 + e.dx * ca, az = e.z1 + e.dz * ca;
-      const bx = e.x2 - e.dx * cb, bz = e.z2 - e.dz * cb;
-      quad(surface, ax, az, bx, bz, e.width / 2, 0.1);
-      roadUV.push(-1, 0, 1, 1, -1, 1, -1, 0, 1, 0, 1, 1);
-      const ox = -e.dz * e.width / 2, oz = e.dx * e.width / 2;
-      if (ca) junctionEnds[e.a].push([ax + ox, az + oz], [ax - ox, az - oz]);
-      if (cb) junctionEnds[e.b].push([bx + ox, bz + oz], [bx - ox, bz - oz]);
-      // Continuous kerbs even where a river or park replaces a city block.
-      if (inCore(mx, mz)) {
-        const start = clearAt(e, e.a);
-        const end = e.len - clearAt(e, e.b);
-        for (const side of [-1, 1]) {
-          const offset = side * (e.width - SIDEWALK) / 2;
-          const x = e.x1 - e.dz * offset;
-          const z = e.z1 + e.dx * offset;
-          // Plot slabs already carry a full pavement and kerb. Fill only
-          // exposed stretches beside parks and open ground; coincident slab
-          // sides cause visible depth fighting at street level.
-          const intervals = [];
-          const horizontal = Math.abs(e.dz) < 1e-4;
-          const vertical = Math.abs(e.dx) < 1e-4;
-          if (horizontal || vertical) for (const b of blocks) {
-            const pad = SIDEWALK - 0.03;
-            if (horizontal && z >= b.y - pad && z <= b.y + b.depth + pad) {
-              const a = (b.x - pad - x) / e.dx, c = (b.x + b.width + pad - x) / e.dx;
-              if (Math.max(a, c) > start && Math.min(a, c) < end) intervals.push([Math.min(a, c), Math.max(a, c)]);
-            } else if (vertical && x >= b.x - pad && x <= b.x + b.width + pad) {
-              const a = (b.y - pad - z) / e.dz, c = (b.y + b.depth + pad - z) / e.dz;
-              if (Math.max(a, c) > start && Math.min(a, c) < end) intervals.push([Math.min(a, c), Math.max(a, c)]);
-            }
-          }
-          const addPavement = (a, b) => {
-            if (b - a < 0.15) return;
-            const mid = (a + b) / 2;
-            pavements.push(placeMatrix(x + e.dx * mid, 0, z + e.dz * mid, b - a, SLAB_HEIGHT - 0.015, SIDEWALK, headingOf(e.dx, e.dz)));
-          };
-          intervals.sort((a, b) => a[0] - b[0]);
-          let cursor = start;
-          for (const [a, b] of intervals) {
-            addPavement(cursor, Math.min(a, end));
-            cursor = Math.max(cursor, b);
-          }
-          addPavement(cursor, end);
-        }
-      }
-      // Suburban pavements sit beyond the road rather than inside it.
-      if ((e.kind === 'local' || e.kind === 'collector') && !inCore(mx, mz)) {
-        const ca = nodes[e.a].edges.length > 1 ? clearAt(e, e.a) + 0.8 : 0;
-        const cb = nodes[e.b].edges.length > 1 ? clearAt(e, e.b) + 0.8 : 0;
-        if (e.len - ca - cb > 1) {
-          for (const side of [-1, 1]) {
-            const ox = -e.dz * side * (e.width / 2 + 0.75);
-            const oz = e.dx * side * (e.width / 2 + 0.75);
-            quad(walks, e.x1 + e.dx * ca + ox, e.z1 + e.dz * ca + oz, e.x2 - e.dx * cb + ox, e.z2 - e.dz * cb + oz, 0.6, 0.34);
+      const ca = junctions.trim(e, e.a), cb = junctions.trim(e, e.b);
+      roadStrip(surface, e, ca, e.len - cb, 0, carriageWidth(e) / 2);
+      if (e.profile) continue; // bridge pavements follow the same profile in buildRiver
+      const walk = e.sidewalk || e.outsideWalk;
+      const from = clearAt(e, e.a), to = e.len - clearAt(e, e.b);
+      if (!walk || to - from < 0.12) continue;
+      for (const side of [-1, 1]) {
+        const offset = side * (carriageWidth(e) / 2 + walk / 2);
+        const x = e.x1 - e.dz * offset;
+        const z = e.z1 + e.dx * offset;
+        const intervals = [];
+        // Existing plot pavements already occupy these stretches. Fill their
+        // gaps without placing coincident faces along the same kerb.
+        if (e.sidewalk) for (const block of blocks) {
+          const pad = SIDEWALK;
+          if (Math.abs(e.dz) < 0.0001 && z >= block.y-pad && z <= block.y+block.depth+pad) {
+            const a=(block.x-pad-x)/e.dx, b=(block.x+block.width+pad-x)/e.dx;
+            intervals.push([Math.min(a,b),Math.max(a,b)]);
+          } else if (Math.abs(e.dx) < 0.0001 && x >= block.x-pad && x <= block.x+block.width+pad) {
+            const a=(block.y-pad-z)/e.dz, b=(block.y+block.depth+pad-z)/e.dz;
+            intervals.push([Math.min(a,b),Math.max(a,b)]);
           }
         }
+        const addPavement = (a,b) => {
+          if (b-a < 0.12) return;
+          const mid=(a+b)/2;
+          pavements.push(placeMatrix(x+e.dx*mid,0,z+e.dz*mid,b-a,SLAB_HEIGHT-0.025,walk,headingOf(e.dx,e.dz)));
+          const kerb=side*(carriageWidth(e)/2+0.055);
+          kerbs.push(placeMatrix(e.x1+e.dx*mid-e.dz*kerb,ROAD_LEVEL,e.z1+e.dz*mid+e.dx*kerb,
+            b-a,SLAB_HEIGHT-ROAD_LEVEL-0.012,0.09,headingOf(e.dx,e.dz)));
+        };
+        intervals.sort((a,b)=>a[0]-b[0]);
+        let cursor=from;
+        for (const [a,b] of intervals) {
+          if (b<=cursor || a>=to) continue;
+          addPavement(cursor,Math.min(a,to));
+          cursor=Math.max(cursor,b);
+        }
+        addPavement(cursor,to);
       }
     }
-    nodes.forEach((n, i) => {
-      const points = junctionEnds[i];
-      if (!points.length) return;
-      // Ordered approach corners form a junction polygon with bevelled corners.
-      // The approaches and polygon share exactly the same end vertices.
-      points.sort((a, b) => Math.atan2(b[1] - n.z, b[0] - n.x) - Math.atan2(a[1] - n.z, a[0] - n.x));
+    for (const [id, points] of junctions.polygons) {
+      const n = nodes[id];
       for (let j = 0; j < points.length; j++) {
         const a = points[j], b = points[(j + 1) % points.length];
-        surface.push(n.x, 0.1, n.z, a[0], 0.1, a[1], b[0], 0.1, b[1]);
+        surface.push(n.x, ROAD_LEVEL, n.z, a[0], ROAD_LEVEL, a[1], b[0], ROAD_LEVEL, b[1]);
       }
-    });
+    }
     addInstanced(unitBox(), sidewalkMaterial, pavements, { receiveShadow: true });
-    for (const c of culs) disc(surface, c.x + c.ux * 1.5, c.z + c.uz * 1.5, 7, 0.1, 24);
+    addInstanced(unitBox(), kerbMaterial, kerbs, { receiveShadow: true });
     const toMesh = (list, material) => {
       if (!list.length) return;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute(list, 3));
       if (list === surface) {
-        // Junction discs follow all strips. Zero UVs leave them unworn.
+        // Junction polygons follow all strips. Zero UVs leave them unworn.
         const uv = new Float32Array(list.length / 3 * 2);
         uv.set(roadUV);
         g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
@@ -2158,7 +2159,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // is left out where it would reach another junction, overlap another
     // crossing or touch a park or parking lot (or the street is too short).
     const ZEBRA_FROM = 0.5; // gap between the junction and the crossing
-    const ZEBRA_DEPTH = 2.3;
+    const ZEBRA_DEPTH = 2.1;
     const zebras = [];
     const stopBars = [];
     const zebraBoxes = [];
@@ -2189,7 +2190,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const mid = cl + ZEBRA_FROM + ZEBRA_DEPTH / 2;
         const cx = n.x - ux * mid;
         const cz = n.z - uz * mid;
-        const kerbToKerb = e.width - SIDEWALK * 2;
+        const kerbToKerb = carriageWidth(e);
         const box = boxOf(cx, cz, ux, uz, ZEBRA_DEPTH / 2 + 0.3, kerbToKerb / 2);
         if (zebraBoxes.some((z) => overlaps(z, box))) continue;
         if (junctionBoxes.some((j) => j.ni !== ni && overlaps(j, box))) continue;
@@ -2198,20 +2199,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         markedFrom.set(`${ei}:${ni}`, cl + STOP_LINE + 0.8);
         const rx = -uz;
         const rz = ux;
-        // Wrap each end with a reflective kerb strip, leaving the crossing open.
-        for (const side of [-1, 1]) {
-          const edge = side * (kerbToKerb + KERB_WIDTH) / 2;
-          zebras.push(placeMatrix(cx + rx * edge, SLAB_HEIGHT + 0.008, cz + rz * edge, ZEBRA_DEPTH, 1, 0.17, headingOf(ux, uz)));
-        }
         const stripes = Math.max(3, Math.floor((kerbToKerb - 0.6) / 0.95));
         for (let k = 0; k < stripes; k++) {
           const across = (k - (stripes - 1) / 2) * 0.95;
-          zebras.push(placeMatrix(cx + rx * across, 0.16, cz + rz * across, ZEBRA_DEPTH, 1, 0.48, headingOf(ux, uz)));
+          zebras.push(placeMatrix(cx + rx * across, ROAD_LEVEL + 0.012, cz + rz * across, ZEBRA_DEPTH, 1, 0.48, headingOf(ux, uz)));
         }
         // Stop line across the lanes coming in (the right-hand half).
         const bar = cl + STOP_LINE - 0.25;
-        const half = kerbToKerb / 2;
-        stopBars.push(placeMatrix(n.x - ux * bar + rx * (half / 2 + 0.1), 0.16, n.z - uz * bar + rz * (half / 2 + 0.1), 0.4, 1, half - 0.2, headingOf(ux, uz)));
+        const half = laneWidth(e) * e.lanes;
+        stopBars.push(placeMatrix(n.x - ux * bar + rx * laneOffsets(e, toward)[0], ROAD_LEVEL + 0.012, n.z - uz * bar + rz * laneOffsets(e, toward)[0], 0.4, 1, half - 0.2, headingOf(ux, uz)));
       }
     });
 
@@ -2220,6 +2216,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     const laneDashes = [];
     const centreLines = [];
     const edgeLines = [];
+    const profileMarkings = [];
     const LINE_WIDTH = 0.11;
     const dashRun = (list, e, ca, cb, offset) => {
       const usable = e.len - ca - cb;
@@ -2228,14 +2225,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const count = Math.floor((usable + DASH_GAP) / stepLen);
       const start = ca + (usable - (count * stepLen - DASH_GAP)) / 2;
       const h = headingOf(e.dx, e.dz);
-      const y = e.elev ? e.elev + 0.02 : 0.16;
+      const y = ROAD_LEVEL + 0.012;
       for (let i = 0; i < count; i++) {
         const t = start + i * stepLen + DASH_LENGTH / 2;
+        if (e.profile) { roadStrip(profileMarkings, e, t - DASH_LENGTH / 2, t + DASH_LENGTH / 2, offset, DASH_WIDTH / 2, 0.012); continue; }
         list.push(placeMatrix(e.x1 + e.dx * t - e.dz * offset, y, e.z1 + e.dz * t + e.dx * offset, DASH_LENGTH, 1, offset ? DASH_WIDTH * 0.75 : DASH_WIDTH, h));
       }
     };
     edges.forEach((e, ei) => {
-      if (!e.dashes) return;
+      if (!e.dashes && !(e.kind === 'local' && e.len > 40)) return;
       // Lines run on through a node where the road merely continues.
       const from = (node) => {
         const n = nodes[node];
@@ -2245,11 +2243,12 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       };
       const ca = from(e.a);
       const cb = from(e.b);
-      if ((e.lanes === 2 || e.kind === 'collector' || e.elev) && e.len - ca - cb > 3) {
+      if ((e.lanes === 2 || e.kind === 'collector' || e.kind === 'avenue') && e.len - ca - cb > 3) {
         const t = (ca + e.len - cb) / 2;
         for (const side of [-1, 1]) {
-          const o = side * (e.width / 2 - (e.elev || e.kind === 'collector' ? 0.35 : SIDEWALK + 0.18));
-          edgeLines.push(placeMatrix(e.x1 + e.dx * t - e.dz * o, e.elev ? e.elev + 0.025 : 0.16, e.z1 + e.dz * t + e.dx * o, e.len - ca - cb, 1, LINE_WIDTH, headingOf(e.dx, e.dz)));
+          const o = side * (carriageWidth(e) / 2 - 0.12) - (side > 0 ? parkingWidth(e) : 0);
+          if (e.profile) { roadStrip(profileMarkings,e,ca,e.len-cb,o,LINE_WIDTH/2,0.012); continue; }
+          edgeLines.push(placeMatrix(e.x1 + e.dx * t - e.dz * o, ROAD_LEVEL + 0.012, e.z1 + e.dz * t + e.dx * o, e.len - ca - cb, 1, LINE_WIDTH, headingOf(e.dx, e.dz)));
         }
       }
       if (e.lanes === 2 && !e.elev) {
@@ -2259,13 +2258,13 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
           const t = ca + usable / 2;
           for (const side of [-1, 1]) {
             const o = side * 0.17;
-            centreLines.push(placeMatrix(e.x1 + e.dx * t - e.dz * o, 0.16, e.z1 + e.dz * t + e.dx * o, usable, 1, LINE_WIDTH, headingOf(e.dx, e.dz)));
+            centreLines.push(placeMatrix(e.x1 + e.dx * t - e.dz * o, ROAD_LEVEL + 0.012, e.z1 + e.dz * t + e.dx * o, usable, 1, LINE_WIDTH, headingOf(e.dx, e.dz)));
           }
         }
         const [inner, outer] = laneOffsets(e);
         for (const side of [-1, 1]) dashRun(laneDashes, e, ca, cb, (side * (inner + outer)) / 2);
       } else {
-        dashRun(dashes, e, ca, cb, 0);
+        dashRun(dashes, e, ca, cb, travelCenter(e));
       }
     });
 
@@ -2286,8 +2285,8 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const rz = ux;
         const cl = clearAt(e, ni);
         const back = markedFrom.has(`${ei}:${ni}`) ? STOP_LINE : 0.6;
-        const off = laneOffsets(e)[0];
-        const kerb = e.width / 2 - 0.45;
+        const off = laneOffsets(e,toward)[0];
+        const kerb = carriageWidth(e) / 2 + 0.35;
         const reach = Math.max(0.9, Math.round((kerb - off) * 2) / 2);
         if (!signalGroups.has(reach)) signalGroups.set(reach, { model: createSignalModel(reach), frames: [], heads: [] });
         const group = signalGroups.get(reach);
@@ -2307,6 +2306,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), markingMaterial, [...dashes, ...edgeLines]);
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), centreLineMaterial, centreLines);
     addInstanced(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), zebraMaterial, [...zebras, ...stopBars, ...laneDashes]);
+    toMesh(profileMarkings, markingMaterial);
     const signalLamps = [];
     for (const group of signalGroups.values()) {
       addInstanced(group.model.frame, poleMaterial, group.frames, { castShadow: true });
@@ -2329,7 +2329,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       const usable = e.len - ca - cb;
       if (usable < 2) continue;
       const count = Math.max(1, Math.floor(usable / e.lamps));
-      const off = city ? e.width / 2 - 0.6 : e.width / 2 + 0.9;
+      const off = carriageWidth(e) / 2 + (e.sidewalk || e.outsideWalk || 0.8) * 0.55;
       const lift = city ? SLAB_HEIGHT * 0.8 : 0;
       for (let i = 0; i <= count; i++) {
         if (!city && i % 2 === 1) continue; // suburban streets: one side only
@@ -2339,7 +2339,7 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
         const rz = e.dx * side;
         const lx = e.x1 + e.dx * t + rx * off;
         const lz = e.z1 + e.dz * t + rz * off;
-        lamps.push(placeMatrix(lx, (e.elev || 0) + lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
+        lamps.push(placeMatrix(lx, e.profile ? roadElevation(e,t) + 0.16 : lift, lz, 1, 1, 1, headingOf(-rx, -rz)));
         lampPoints.push({ x: lx - rx * 1.15, z: lz - rz * 1.15 });
         // Lamps on bridges stay out of the bake: it would light the ground
         // under the deck rather than the deck.
@@ -2408,15 +2408,15 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
     // facing the way the traffic on their side runs on avenues. Narrow
     // streets and arterials keep their running lanes unobstructed.
     edges.forEach((e, ei) => {
-      if (e.elev || e.kind !== 'avenue') return;
+      if (e.elev || !parkingWidth(e)) return;
       if (!inCore((e.x1 + e.x2) / 2, (e.z1 + e.z2) / 2)) return;
-      const off = e.width / 2 - SIDEWALK - 0.62;
+      const off = carriageWidth(e) / 2 - parkingWidth(e) / 2;
       const ca = (markedFrom.get(`${ei}:${e.a}`) ?? clearAt(e, e.a)) + 4.5;
       const cb = (markedFrom.get(`${ei}:${e.b}`) ?? clearAt(e, e.b)) + 4.5;
       const usable = e.len - ca - cb;
       if (usable < 6) return;
       const slots = Math.floor(usable / 6.2);
-      const sides = [1, -1];
+      const sides = [1];
       for (const side of sides) {
         const rx = -e.dz * side;
         const rz = e.dx * side;
@@ -2932,7 +2932,9 @@ export function createCityScene(container, { onHover, onSelect, onInteract } = {
       for (const car of sim.cars) {
         const set = sets[car.type];
         const c = counts[car.type];
-        tmpMatrix.makeRotationY(car.heading).setPosition(car.x, car.y + 0.05, car.z);
+        tmpMatrix.makeRotationY(car.heading);
+        if (car.pitch) tmpMatrix.multiply(trafficPitch.makeRotationZ(car.pitch));
+        tmpMatrix.setPosition(car.x, car.y + 0.05, car.z);
         const dx = car.x - cam.x;
         const dz = car.z - cam.z;
         const near = dx * dx + dz * dz < reach;
